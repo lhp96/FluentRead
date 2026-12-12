@@ -67,6 +67,7 @@
     <div class="fr-learning-center-body">
       <VocabularyBook v-if="activeTab === 'saved'" :is-visible="isPanelVisible" @navigate="emit('navigate', $event)" />
       <MaterialWorkspace v-else-if="materialWorkspaceAvailable && activeTab === 'materials'" :is-visible="isPanelVisible" @open-tab="activeTab = $event" />
+      <WordSourceHighlightSettings v-else-if="activeTab === 'wordSource' && wordSourcePanelReady" />
       <HarnessReadingHistory v-else-if="activeTab === 'history'" :is-visible="isPanelVisible" />
       <LearningMemoryManager v-else :enabled="memoryEnabled" :is-visible="isPanelVisible" @navigate="emit('navigate', $event)" />
     </div>
@@ -79,6 +80,7 @@ import {ElTooltip} from 'element-plus'
 import * as vocabularyUi from '@/src/features/vocabulary/ui/public'
 import {useUiI18n} from '@/src/ui/i18n'
 import {getLearningCenterMessages} from '@/src/core/i18n/messages/learningCenter'
+import {getWordSourceMessages} from '@/src/core/i18n/messages/wordSourceMessages'
 import UiIcon from '@/src/ui/components/UiIcon.vue'
 import IconActionButton from '@/src/ui/components/IconActionButton.vue'
 import {config, configReady, subscribeConfig} from '@/src/services/config/store'
@@ -87,7 +89,7 @@ import {browserCapabilities} from '@/src/platform/browser/capabilities'
 const emit = defineEmits<{navigate: [section: string]; reload: [tab: string]}>()
 const {language, t} = useUiI18n()
 const lc = computed(() => getLearningCenterMessages(language.value))
-const props = defineProps<{initialTab?: string; isVisible?: () => boolean}>()
+const props = defineProps<{initialTab?: string; requestedTab?: string; isVisible?: () => boolean}>()
 
 const PassThrough: FunctionalComponent = (_props, {slots}) => slots.default?.()
 const useFloatingTooltip = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
@@ -111,10 +113,18 @@ onDeactivated(() => {keptAliveVisible.value = false; cancelPendingTabFocus()})
 const materialWorkspaceAvailable = browserCapabilities.browser !== 'userscript'
 function resolveTab(tab?: string): string | undefined {
   if (tab === 'materials' && !materialWorkspaceAvailable) return 'saved'
-  return tab && ['saved', 'materials', 'history', 'memory'].includes(tab) ? tab : undefined
+  // 词源面板是扩展专属异步块；油猴构建里退回学习记录，避免空白页。
+  if (tab === 'wordSource' && !materialWorkspaceAvailable) return 'saved'
+  return tab && ['saved', 'materials', 'history', 'memory', 'wordSource'].includes(tab) ? tab : undefined
 }
-const activeTab = ref(resolveTab(props.initialTab) ?? 'saved')
+const activeTab = ref(resolveTab(props.requestedTab) ?? resolveTab(props.initialTab) ?? 'saved')
 watch(() => props.initialTab, tab => {
+  const nextTab = resolveTab(tab)
+  if (nextTab) activeTab.value = nextTab
+})
+
+// 设置搜索命中学习中心内部栏目时，父级通过 requestedTab 指定要切换的栏目。
+watch(() => props.requestedTab, tab => {
   const nextTab = resolveTab(tab)
   if (nextTab) activeTab.value = nextTab
 })
@@ -126,6 +136,11 @@ const PanelLoadError = () => h('div', {class: 'fr-learning-load', role: 'alert'}
 ])
 
 const VocabularyBook = vocabularyUi.VocabularyBook
+// 词源面板为扩展专属：油猴构建不解析该异步块，也不显示入口。
+const WordSourceHighlightSettings = defineAsyncComponent(() =>
+  import('@/src/features/wordSource/ui/public').then(module => module.WordSourceHighlightSettings));
+const wordSourcePanelReady = computed(() => browserCapabilities.browser !== 'userscript')
+const ws = computed(() => getWordSourceMessages(language.value))
 const MaterialWorkspace = defineAsyncComponent({
   loader: async () => 'loadMaterialWorkspace' in vocabularyUi && typeof vocabularyUi.loadMaterialWorkspace === 'function'
     ? await vocabularyUi.loadMaterialWorkspace()
@@ -164,6 +179,7 @@ const tabs = computed(() => [
   ...(materialWorkspaceAvailable ? [{value: 'materials', icon: 'card', label: lc.value['tabs.materials'], tooltip: lc.value['tabs.materialsTip']}] : []),
   {value: 'history', icon: 'history', label: lc.value['tabs.history'], tooltip: lc.value['tabs.historyTip']},
   {value: 'memory', icon: 'pen', label: lc.value['tabs.memory'], tooltip: lc.value['tabs.memoryTip']},
+  ...(materialWorkspaceAvailable ? [{value: 'wordSource', icon: 'card', label: ws.value['wordSource.setting'], tooltip: ws.value['wordSource.panel.masterHint']}] : []),
 ])
 
 function selectTab(value: string): void {

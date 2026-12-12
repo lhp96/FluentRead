@@ -24,6 +24,7 @@ import {sectionTranslationRulesChineseMessages} from './sectionTranslationRules'
 import {pdfReadingChineseMessages} from './pdfReading';
 import {informationHighlightChineseMessages} from './informationHighlight';
 import reencounterText from './reencounter/zh-CN.json';
+import wordSourceText from './wordSource/zh-CN.json';
 import settingsCopyText from './settings-copy/zh-CN.json';
 import brandTaglines from './brand-taglines.json';
 import {onboardingChineseMessages} from './onboarding';
@@ -90,6 +91,7 @@ export const zhCNMessages = {
     ...pdfReadingChineseMessages,
     ...informationHighlightChineseMessages,
     ...reencounterText,
+    ...wordSourceText,
     ...settingsCopyText.messages,
     "settings.headers.title": "移除来源请求头",
     "settings.headers.help": "仅对匹配域名（不含子域）的扩展后台请求生效",

@@ -24,6 +24,7 @@ import {mimoRetirementLegacyText} from './mimoRetirement';
 import {pdfReadingMessages} from './pdfReading';
 import {informationHighlightMessages} from './informationHighlight';
 import reencounterText from './reencounter/zh-TW.json';
+import wordSourceText from './wordSource/zh-TW.json';
 import settingsCopyText from './settings-copy/zh-TW.json';
 import brandTaglines from './brand-taglines.json';
 import googleDriveText from './google-drive/zh-TW.json';
@@ -103,6 +104,7 @@ export const zhTWMessages: MessageCatalog = {
     ...pdfReadingMessages['zh-TW'],
     ...informationHighlightMessages['zh-TW'],
     ...reencounterText,
+    ...wordSourceText,
     ...settingsCopyText.messages,
     "settings.headers.title": "移除來源要求標頭",
     "settings.headers.help": "僅對匹配網域（不含子域）的擴充功能背景請求生效",
@@ -1784,6 +1786,12 @@ export const zhTWMessages: MessageCatalog = {
 };
 
 export const zhTWLegacyText: Readonly<Record<string, string>> = {
+    '词源同步开发期允许回环地址': '詞源同步開發期允許回環位址',
+    '生词高亮（词源同步）': '生詞高亮（詞源同步）',
+    '词源四状态颜色标注': '詞源四狀態顏色標註',
+    '把自建词源里的词按记忆状态标在网页英文与扩展译文上': '把自建詞源裡的詞按記憶狀態標在網頁英文與擴充譯文上',
+    '以自建词源服务为唯一词源：后台定时同步，四状态四色高亮，请求日志可查看': '以自建詞源服務為唯一詞源：後台定時同步，四狀態四色高亮，請求日誌可查看',
+    '生词高亮、词源同步、词源、生词、高亮、四状态、颜色、测试连接、立即刷新、请求日志、同步缓存、单词标注、划词高亮': '生詞高亮、詞源同步、詞源、生詞、高亮、四狀態、顏色、測試連線、立即重新整理、請求日誌、同步快取、單字標註、劃詞高亮',
     ...zhTWLegacyBase,
     ...compositeTranslationLegacyText['zh-TW'],
     ...mimoRetirementLegacyText['zh-TW'],

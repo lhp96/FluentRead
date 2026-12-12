@@ -24,6 +24,7 @@ import {createImageTranslationRuntime} from './imageTranslationRuntime';
 import {createInputBoxTranslationHandler} from './handlers/inputTranslation';
 import {createLocalInsightsHandlers} from './localInsightsHandlers';
 import {createPrivacyActivityHandler} from './handlers/privacyActivity';
+import {createWordSourceBackgroundHandlers} from './wordSourceSyncRuntime';
 import {getPrivacyActivityRepository} from '@/src/platform/storage/privacyActivityRepository';
 import {createFreeTranslationWeightsHandler} from './handlers/freeTranslationWeights';
 import {createPopupNavigationHandlers} from './popupNavigation';
@@ -137,6 +138,7 @@ export function installBackgroundMessageRuntime(options: BackgroundMessageRuntim
             runtimeId: browser.runtime.id, isTabId: isBrowserTabId,
             executeScript: createBrowserVideoSubtitleFrameExecutor(browser as unknown as Parameters<typeof createBrowserVideoSubtitleFrameExecutor>[0]),
         })),
+        ...createWordSourceBackgroundHandlers<BackgroundRuntimeContext>({broadcastTabMessage: tabBroadcast.broadcastTabMessage.bind(tabBroadcast)}),
         ...createLocalModelMessageHandlers<BackgroundRuntimeContext>(),
         createDownloadProgressHandler({runtimeId: browser.runtime.id, offscreenUrl: browser.runtime.getURL('/offscreen.html'), storage: browser.storage.local}), createDownloadProgressQueryHandler({runtimeId: browser.runtime.id, storage: browser.storage.local}), createUiLanguageBaseHandler({runtimeId: browser.runtime.id}), createContentUiCssHandler({runtimeId: browser.runtime.id}),
     ];

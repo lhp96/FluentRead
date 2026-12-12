@@ -26,6 +26,7 @@ const ports = vi.hoisted(() => ({
     scanner: {setEntries: vi.fn(), dispose: vi.fn()}, writingMounted: false,
     mountWriting: vi.fn(), unmountWriting: vi.fn(), setLanguage: vi.fn(), language: undefined as unknown as Vue.Ref<string>,
     mountCorrections: vi.fn(), unmountCorrections: vi.fn(),
+    mountWordSource: vi.fn(), unmountWordSource: vi.fn(),
     mountMaterial: vi.fn(), unmountMaterial: vi.fn(),
     shareCardMounted: false, mountShareCard: vi.fn(), unmountShareCard: vi.fn(),
     appearance: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), reload: vi.fn(),
@@ -41,6 +42,7 @@ vi.mock('webextension-polyfill', () => ({default: {extension: ports.extension, i
 vi.mock('@/src/platform/shadow-ui', () => ({createVueShadowUi: ports.createReencounterUi}));
 vi.mock('@/src/features/vocabulary/ui/ReencounterPanel.vue', () => ({default: {name: 'ReencounterPanelPort'}}));
 vi.mock('@/src/features/vocabulary/content/scanner', () => ({installReencounterScanner: ports.installScanner}));
+vi.mock('@/src/features/wordSource/content/public', () => ({mountWordSourceHighlight: ports.mountWordSource, unmountWordSourceHighlight: ports.unmountWordSource}));
 vi.mock('@/src/services/config/store', () => ({config: ports.config, requestConfigPatch: ports.patch, subscribeConfig: ports.subscribe}));
 vi.mock('@/src/features/writing-assistant/public', () => ({mountWritingAssistant: ports.mountWriting,
     unmountWritingAssistant: ports.unmountWriting, isWritingAssistantMounted: () => ports.writingMounted,
@@ -57,7 +59,8 @@ vi.mock('@/src/features/share-card/public', () => ({
     isShareCardMounted: () => ports.shareCardMounted,
 }));
 
-import {createLearningContentFeatures} from '@/src/app/content/learningFeatures';
+import {createLearningContentFeatures, mountLazyWordSourceHighlight, unmountLazyWordSourceHighlight} from '@/src/app/content/learningFeatures';
+import {readVisibleTranslationRoot} from '@/src/features/full-page-translation/content/public';
 import {createContentFeatureRegistry, type ContentFeatureRegistry} from '@/src/app/content/featureRegistry';
 import {resolveBrowserCapabilities} from '@/src/platform/browser/capabilities';
 import {mountVocabularyReencounter, unmountVocabularyReencounter} from '@/src/features/vocabulary/content/public';
@@ -181,7 +184,7 @@ function loadClientComponent(file: 'src/ui/components/UiLanguageOnboarding.vue' 
 }
 function element(selector: string) {const node = document.querySelector(selector); expect(node, selector).not.toBeNull(); return node!;}
 function click(selector: string) {const callback = events.get(element(selector))?.onClick; expect(callback).toBeTypeOf('function'); return (callback as () => unknown)();}
-function learning(config: {on: boolean; writing: {enabled: boolean}; personalCorrectionsEnabled?: boolean}, browser = 'chrome') {
+function learning(config: {on: boolean; writing: {enabled: boolean}; personalCorrectionsEnabled?: boolean; wordSourceHighlightEnabled?: boolean}, browser = 'chrome') {
     const capabilities = resolveBrowserCapabilities({browser, manifestVersion: 3});
     registry = createContentFeatureRegistry(createLearningContentFeatures(ctx, config as Config, capabilities), {capabilities});
     return registry;
@@ -201,6 +204,7 @@ describe('48K 当前写作学习装配公开消费者', () => {
         const active = activation();
         expect((await runtime.mountEnabled(active)).map(row => ({id: row.id, status: row.status}))).toEqual([
             {id: 'vocabulary-reencounter', status: 'skipped'},
+            {id: 'word-source-highlight', status: 'skipped'},
             {id: 'material-resume', status: browser !== 'userscript' && on ? 'mounted' : 'skipped'},
             {id: 'personal-corrections', status: 'skipped'}, {id: 'writing-assistant', status},
             {id: 'share-card', status: on ? 'mounted' : 'skipped'},
@@ -215,6 +219,7 @@ describe('48K 当前写作学习装配公开消费者', () => {
         config.writing.enabled = true;
         expect((await runtime.reconcileEnabled()).map(row => ({id: row.id, status: row.status}))).toEqual([
             {id: 'vocabulary-reencounter', status: 'skipped'},
+            {id: 'word-source-highlight', status: 'skipped'},
             {id: 'material-resume', status: 'mounted'},
             {id: 'personal-corrections', status: 'skipped'}, {id: 'writing-assistant', status: 'mounted'},
             {id: 'share-card', status: 'mounted'},
@@ -229,6 +234,38 @@ describe('48K 当前写作学习装配公开消费者', () => {
         runtime.unmountAll(); registry = undefined;
         expect(ports.unmountWriting).toHaveBeenCalledTimes(2);
         expect(ports.unmountMaterial).toHaveBeenCalledTimes(2);
+    });
+    it('词源高亮经动态公开模块挂载与卸载，油猴直接返回', async () => {
+        vi.stubEnv('BROWSER', 'userscript');
+        await mountLazyWordSourceHighlight(ctx, new AbortController().signal);
+        expect(ports.mountWordSource).not.toHaveBeenCalled();
+        vi.unstubAllEnvs();
+        unmountLazyWordSourceHighlight();
+        expect(ports.unmountWordSource).not.toHaveBeenCalled();
+        await mountLazyWordSourceHighlight(ctx, new AbortController().signal);
+        expect(ports.mountWordSource).toHaveBeenCalledWith(ctx, expect.any(AbortSignal), {readTranslationRoot: readVisibleTranslationRoot});
+        const aborted = new AbortController(); aborted.abort();
+        await mountLazyWordSourceHighlight(ctx, aborted.signal);
+        expect(ports.mountWordSource).toHaveBeenCalledOnce();
+        unmountLazyWordSourceHighlight();
+        expect(ports.unmountWordSource).toHaveBeenCalledOnce();
+    });
+    it('词源高亮开关打开才挂载动态模块，隐身窗口下静止', async () => {
+        const config = {on: true, writing: {enabled: false}, wordSourceHighlightEnabled: true};
+        const runtime = learning(config);
+        const rows = await runtime.mountEnabled(activation());
+        expect(rows.find(row => row.id === 'word-source-highlight')).toEqual({id: 'word-source-highlight', status: 'mounted'});
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(1);
+        runtime.unmountAll(); registry = undefined;
+        expect(ports.unmountWordSource).toHaveBeenCalledTimes(1);
+        ports.mountWordSource.mockClear();
+        ports.extension.inIncognitoContext = true;
+        const stealth = learning(config);
+        const stealthRows = await stealth.mountEnabled(activation());
+        expect(stealthRows.find(row => row.id === 'word-source-highlight')).toEqual({id: 'word-source-highlight', status: 'skipped'});
+        expect(ports.mountWordSource).not.toHaveBeenCalled();
+        ports.extension.inIncognitoContext = false;
+        stealth.unmountAll(); registry = undefined;
     });
     it('个人校订显式开启才挂载，开关变化独立清理，不卸载或重复挂载写作', async () => {
         const config = {on: true, writing: {enabled: true}, personalCorrectionsEnabled: false};

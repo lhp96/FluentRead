@@ -9,6 +9,7 @@ import {isBrowserTabId as isTabId} from '@/src/platform/browser/ids';
 import {TRANSLATION_CACHE_CLEARED_MESSAGE} from './handlers/translationCache';
 import {VOCABULARY_BOOK_CHANGED_MESSAGE, type VocabularyBookChangedMessage} from '@/src/features/vocabulary/protocol';
 import {PERSONAL_CORRECTIONS_CHANGED} from '@/src/services/personal-corrections/protocol';
+import {WORD_SOURCE_CACHE_CHANGED_MESSAGE} from '@/src/features/wordSource/protocol';
 
 export const TAB_BROADCAST_SESSION_KEY = 'fluentReadBroadcastRecipientTabIds' as const;
 export const TAB_BROADCAST_MAX_RECIPIENTS = 256;
@@ -50,6 +51,7 @@ function invalidationIntent(message: unknown): Invalidation {
         if (type === CONFIG_STORAGE_CHANGED_MESSAGE && key === 'local:config') return {type, key};
         if (type === 'fluentReadReadingModelInputsChanged' || type === TRANSLATION_CACHE_CLEARED_MESSAGE
             || type === PERSONAL_CORRECTIONS_CHANGED) return {type};
+        if (type === WORD_SOURCE_CACHE_CHANGED_MESSAGE) return {type};
         if (type === VOCABULARY_BOOK_CHANGED_MESSAGE && VOCABULARY_REASONS.has(reason as VocabularyBookChangedMessage['reason'])) {
             return {type, reason: reason as VocabularyBookChangedMessage['reason'], ...(typeof entryId === 'string' ? {entryId} : {})};
         }

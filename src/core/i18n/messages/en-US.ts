@@ -25,6 +25,7 @@ import {mimoRetirementLegacyText} from './mimoRetirement';
 import {pdfReadingMessages} from './pdfReading';
 import {informationHighlightMessages} from './informationHighlight';
 import reencounterText from './reencounter/en-US.json';
+import wordSourceText from './wordSource/en-US.json';
 import settingsCopyText from './settings-copy/en-US.json';
 import brandTaglines from './brand-taglines.json';
 import {onboardingEnglishMessages} from './onboarding';
@@ -95,6 +96,7 @@ export const enUSMessages = {
     ...pdfReadingMessages['en-US'],
     ...informationHighlightMessages['en-US'],
     ...reencounterText,
+    ...wordSourceText,
     ...settingsCopyText.messages,
     "settings.headers.title": "Remove source request headers",
     "settings.headers.help": "Applies only to extension background requests matching the exact host (no subdomains)",
@@ -2293,6 +2295,12 @@ const enUSLegacyTextBase: Readonly<Record<string, string>> = {
 };
 
 export const enUSLegacyText: Readonly<Record<string, string>> = {
+    '词源同步开发期允许回环地址': 'Word source sync: allow loopback address (dev only)',
+    '生词高亮（词源同步）': 'Vocabulary highlighting (word-source sync)',
+    '词源四状态颜色标注': 'Four word-source states colour-marked',
+    '把自建词源里的词按记忆状态标在网页英文与扩展译文上': 'Mark words from your own word source by memory state on page English and extension translations',
+    '以自建词源服务为唯一词源：后台定时同步，四状态四色高亮，请求日志可查看': 'Your self-hosted word-source service is the only word source: scheduled background sync, four-state colour highlights, viewable request log',
+    '生词高亮、词源同步、词源、生词、高亮、四状态、颜色、测试连接、立即刷新、请求日志、同步缓存、单词标注、划词高亮': 'vocabulary highlight, word source sync, word source, new words, highlight, four states, colours, test connection, refresh now, request log, sync cache, word marking',
     ...sectionTranslationRulesLegacyText['en-US'],
     ...googleDriveText.legacy,
     ...compositeTranslationLegacyText['en-US'],

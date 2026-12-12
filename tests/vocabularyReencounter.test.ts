@@ -2,8 +2,8 @@ import {parseHTML} from 'linkedom';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {Config, normalizeConfig} from '@/src/core/config/model';
 import {createExpressionIndex, iterateExpressionMatches, matchExpressions, reencounterSentence, reencounterSnapshot, reencounterTerm, type ReencounterEntry} from '@/src/features/vocabulary/domain/reencounter';
-import {scanReadingExpressionsWork, type ReadingScan} from '@/src/features/vocabulary/content/readingText';
-import {installReencounterScanner, REENCOUNTER_HIGHLIGHT} from '@/src/features/vocabulary/content/scanner';
+import {scanReadingExpressionsWork, type ReadingScan, type ScanEntry} from '@/src/features/vocabulary/content/readingText';
+import {installReencounterScanner, isTranslationMutation, removeRangesForNode, REENCOUNTER_HIGHLIGHT} from '@/src/features/vocabulary/content/scanner';
 import type {VocabularyEntry} from '@/src/features/vocabulary/learningModel';
 import sharedRules from '@/src/ui/styles/vocabulary-reencounter.css?inline';
 
@@ -11,8 +11,8 @@ const saved = (term: string, id = term): ReencounterEntry => ({id, term, sourceL
 const find = (text: string, terms: string[]) => matchExpressions(text, createExpressionIndex(terms.map(term => saved(term))));
 
 // Drain the same cooperative iterator used by the production scanner; no synchronous runtime-only facade.
-function runReadingScan(...args: Parameters<typeof scanReadingExpressionsWork>): ReadingScan {
-  const work = scanReadingExpressionsWork(...args);
+function runReadingScan<E extends ScanEntry = ReencounterEntry>(...args: Parameters<typeof scanReadingExpressionsWork<E>>): ReadingScan<E> {
+  const work = scanReadingExpressionsWork<E>(...args);
   let step = work.next();
   while (!step.done) step = work.next();
   return step.value;
@@ -112,7 +112,7 @@ describe('saved expressions match real reading text', () => {
 });
 
 describe('reading index reuse keeps fresh records and ordered matching inputs', () => {
-  it('reuses an unchanged 5000-entry index while clearing old paint and rescanning fresh metadata and DOM', async () => {
+  it('reuses an unchanged 5000-entry index while keeping paint until the next commit rescans fresh metadata and DOM', async () => {
     vi.useFakeTimers(); const {document, window} = dom('<p>expression 4999.</p>'); const changed = vi.fn();
     const scanner = installReencounterScanner(document, {changed, open: vi.fn()});
     const entries = Array.from({length: 5000}, (_, i) => saved(`expression ${i}`));
@@ -121,8 +121,9 @@ describe('reading index reuse keeps fresh records and ordered matching inputs', 
     const next = entries.map(entry => ({...entry, sourceLanguage: 'fr', reference: 'fresh reference', savedSentence: 'Fresh saved sentence.', savedTitle: 'Fresh title'}));
     document.querySelector('p')!.textContent = 'A new expression 4999 sentence.';
     const normalize = vi.spyOn(String.prototype, 'normalize'); scanner.setEntries(next);
-    expect(normalize).not.toHaveBeenCalled(); expect(changed.mock.calls.at(-1)![0]).toEqual([]);
-    expect(window.CSS.highlights.get(REENCOUNTER_HIGHLIGHT)?.size).toBe(0);
+    // 词条集合未变：复用索引，且不清屏——旧绘制保留到下一次 commit 原子替换。
+    expect(normalize).not.toHaveBeenCalled(); expect(changed.mock.calls.at(-1)![0]).toHaveLength(1);
+    expect(window.CSS.highlights.get(REENCOUNTER_HIGHLIGHT)?.size).toBe(1);
     next[4999].sourceLanguage = 'caller mutation';
     await vi.advanceTimersByTimeAsync(180);
     const [hit] = changed.mock.calls.at(-1)![0];
@@ -163,11 +164,12 @@ describe('reading index reuse keeps fresh records and ordered matching inputs', 
   it('keeps the newest reentrant replacement and ignores all updates after disposal', async () => {
     vi.useFakeTimers(); const {document, window} = dom('<p>art craft.</p>'); let replace = false;
     let scanner!: ReturnType<typeof installReencounterScanner>; const changed = vi.fn(hits => {
-      if (!hits.length && replace) {replace = false; scanner.setEntries([saved('craft')]);}
+      if (replace && hits.length) {replace = false; scanner.setEntries([saved('craft')]);}
     });
     scanner = installReencounterScanner(document, {changed, open: vi.fn()});
     scanner.setEntries([saved('art')]); await vi.advanceTimersByTimeAsync(180);
     replace = true; scanner.setEntries([saved('art')]); await vi.advanceTimersByTimeAsync(180);
+    await vi.advanceTimersByTimeAsync(180);
     expect(changed.mock.calls.at(-1)![0].map((hit: {entry: ReencounterEntry}) => hit.entry.term)).toEqual(['craft']);
     const normalize = vi.spyOn(String.prototype, 'normalize'); scanner.setEntries([saved('craft')]); expect(normalize).not.toHaveBeenCalled();
     scanner.dispose(); const calls = changed.mock.calls.length;
@@ -535,7 +537,7 @@ describe('reading work stops and yields before blocking the page', () => {
     const hits = f.changed.mock.calls.at(-1)![0]; expect(hits).toHaveLength(2);
     expect(hits.every((hit: {entry: ReencounterEntry}) => hit.entry.sourceLanguage === 'fr')).toBe(true); f.scanner.dispose();
   });
-  it('cancels obsolete DOM work, closes an old card immediately and resumes the latest text', async () => {
+  it('cancels obsolete DOM work, keeps paint until the next commit and resumes the latest text', async () => {
     const f = sliced('<p id="owner">art</p><section id="wide"></section><p id="dynamic">art.</p>');
     f.scanner.setEntries([saved('art')]); await vi.advanceTimersByTimeAsync(180); f.finish();
     expect(f.changed.mock.calls.at(-1)![0]).toHaveLength(2);
@@ -543,7 +545,8 @@ describe('reading work stops and yields before blocking the page', () => {
     await Promise.resolve(); await vi.advanceTimersByTimeAsync(180); expect(f.frames.size).toBe(1);
     const callback = f.frames.values().next().value!;
     f.document.getElementById('dynamic')!.textContent = 'A different art sentence.';
-    await Promise.resolve(); expect(f.frames.size).toBe(0); expect(f.changed.mock.calls.at(-1)![0]).toEqual([]);
+    // 结构/文本变化仍取消在跑扫描；但绘制保留到下一次 commit，不再同步清屏。
+    await Promise.resolve(); expect(f.frames.size).toBe(0); expect(f.changed.mock.calls.at(-1)![0]).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(180); const reads = f.style.mock.calls.length;
     callback(0); expect(f.style).toHaveBeenCalledTimes(reads); f.finish();
     expect(f.changed.mock.calls.at(-1)![0].map((hit: {sentence: string}) => hit.sentence)).toEqual(['art', 'A different art sentence.']); f.scanner.dispose();
@@ -571,10 +574,169 @@ describe('reading work stops and yields before blocking the page', () => {
     f.document.getElementById('owner')!.setAttribute('class', 'updated-layout'); await Promise.resolve();
     await vi.advanceTimersByTimeAsync(180); expect(f.frames.size).toBe(1); expect(paint.size).toBe(2);
     expect(f.changed).toHaveBeenCalledTimes(notifications);
-    f.document.dispatchEvent(new f.window.Event('scroll')); expect(f.frames.size).toBe(0); expect(paint.size).toBe(2);
+    f.document.dispatchEvent(new f.window.Event('scroll')); expect(f.frames.size).toBe(1); expect(paint.size).toBe(2);
     await vi.advanceTimersByTimeAsync(180); f.finish(); expect(paint.size).toBe(2);
     expect(f.changed.mock.calls.at(-1)![0]).toHaveLength(2); f.scanner.dispose();
   });
+  it('keeps every painted range when the page inserts real content, then replaces paint on the next commit', async () => {
+    const f = sliced('<p>art</p><p>craft</p>');
+    f.scanner.setEntries([saved('art'), saved('craft')]);
+    await vi.advanceTimersByTimeAsync(180); f.finish();
+    const paint = f.window.CSS.highlights.get(REENCOUNTER_HIGHLIGHT)!;
+    expect(paint.size).toBe(2);
+    const before = f.changed.mock.calls.length;
+    const block = f.document.createElement('div'); block.innerHTML = '<p>fresh art paragraph</p>';
+    f.document.body.appendChild(block);
+    await Promise.resolve();
+    // 结构变化不再同步清屏：插入当帧绘制条数不变，也不回声一个空列表。
+    expect(paint.size).toBe(2); expect(f.changed).toHaveBeenCalledTimes(before);
+    await vi.advanceTimersByTimeAsync(180); f.finish();
+    expect(paint.size).toBe(3); expect(f.changed.mock.calls.at(-1)![0]).toHaveLength(3);
+    f.scanner.dispose();
+  });
+
+  it('degrades to notifications without a CSS Custom Highlight registry', async () => {
+    vi.useFakeTimers();
+    const {document, window} = dom('<p>art</p>');
+    (window as {CSS?: unknown}).CSS = {};
+    const changed = vi.fn();
+    const scanner = installReencounterScanner(document, {changed, open: vi.fn()});
+    scanner.setEntries([saved('art')]);
+    await vi.advanceTimersByTimeAsync(180);
+    const frames = new Map<number, FrameRequestCallback>();
+    Object.assign(window, {requestAnimationFrame: (callback: FrameRequestCallback) => {frames.set(frames.size + 1, callback); return frames.size;},
+      cancelAnimationFrame: (id: number) => frames.delete(id)});
+    let turns = 0;
+    while (frames.size && turns++ < 200) { const [key, callback] = frames.entries().next().value!; frames.delete(key); callback(0); }
+    // 没有 registry 时仍然交付命中结果，只是不绘制。
+    expect(changed.mock.calls.at(-1)![0]).toHaveLength(1);
+    scanner.dispose();
+  });
+
+  it('rescans translation output on a short window so fresh译文 gets highlighted quickly', async () => {
+    // 长页面保证重扫跨多个 rAF，才能区分 30ms 快通道与 180ms 普通窗口。
+    const f = sliced();
+    f.scanner.setEntries([saved('art')]); await vi.advanceTimersByTimeAsync(180); f.finish();
+    const paint = f.window.CSS.highlights.get(REENCOUNTER_HIGHLIGHT)!;
+    expect(paint.size).toBe(2);
+    const translated = f.document.createElement('div');
+    translated.setAttribute('data-fr-translation-owned', 'true');
+    translated.className = 'fluent-read-bilingual-content';
+    translated.innerHTML = '<p>fresh art translation</p>';
+    f.document.body.appendChild(translated);
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(30);
+    // 译文落地 30ms 就开始重扫；本扫描器不扫译文内容（那是词源高亮的放行谓词），只验证调度窗口。
+    expect(f.frames.size).toBe(1);
+    f.finish(); expect(paint.size).toBe(2);
+    f.scanner.dispose();
+  });
+
+  it('identifies translation-container mutations through target or inserted/removed nodes', () => {
+    const {document} = dom('<div></div>');
+    const el = (attrs: Record<string, string> = {}) => {
+      const element = document.createElement('div');
+      for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, value);
+      return element;
+    };
+    const owned = el({'data-fr-translation-owned': 'true'});
+    const plain = el();
+    const child = el();
+    const text = document.createTextNode('art');
+    owned.appendChild(child); plain.appendChild(text);
+    const record = (type: MutationRecord['type'], target: Node, added: Node[] = [], removed: Node[] = []) =>
+      ({type, target, addedNodes: added as unknown as NodeList, removedNodes: removed as unknown as NodeList});
+    // 变更目标是译文容器内部的元素 / 文本。
+    expect(isTranslationMutation(record('childList', child))).toBe(true);
+    expect(isTranslationMutation(record('characterData', text))).toBe(false);
+    expect(isTranslationMutation(record('characterData', owned))).toBe(true);
+    // 目标是普通节点，但插入或移除的是译文容器。
+    expect(isTranslationMutation(record('childList', plain, [owned]))).toBe(true);
+    expect(isTranslationMutation(record('childList', plain, [], [owned]))).toBe(true);
+    // 与译文无关的变更仍走普通窗口。
+    expect(isTranslationMutation(record('childList', plain))).toBe(false);
+    expect(isTranslationMutation(record('childList', document, [plain]))).toBe(false);
+  });
+
+  it('removes only ranges whose endpoints sit on a rewritten text node', () => {
+    // linkedom 的 MutationObserver 不投递 characterData，真实浏览器里由观察器逐条调用；
+    // 这里直接验证纯函数：命中端点的 Range 被摘掉，其余保持不动。
+    const first = {} as Text; const second = {} as Text;
+    const rangeOf = (start: Node) => ({startContainer: start, endContainer: start} as unknown as Range);
+    const hitStart = rangeOf(first); const hitEnd = {startContainer: {} as Text, endContainer: first} as unknown as Range;
+    const untouched = rangeOf(second);
+    const paintA = new Set<Range>([hitStart, untouched]); const paintB = new Set<Range>([hitEnd]);
+    removeRangesForNode([paintA, paintB], first);
+    expect([...paintA]).toEqual([untouched]);
+    expect(paintB.size).toBe(0);
+    // 目标节点不在任何 Range 上时保持原样。
+    const stranger = {} as Text; removeRangesForNode([paintA], stranger);
+    expect(paintA.size).toBe(1);
+  });
+
+  it('treats repeat setEntries with the same terms as a no-op for paint and only clears when terms really change', async () => {
+    const f = sliced('<p>art</p>');
+    f.scanner.setEntries([saved('art')]); await vi.advanceTimersByTimeAsync(180); f.finish();
+    const paint = f.window.CSS.highlights.get(REENCOUNTER_HIGHLIGHT)!;
+    expect(paint.size).toBe(1);
+    const before = f.changed.mock.calls.length;
+    f.scanner.setEntries([{...saved('art'), reference: 'updated reference'}]);
+    await Promise.resolve();
+    expect(paint.size).toBe(1); expect(f.changed).toHaveBeenCalledTimes(before);
+    f.scanner.setEntries([saved('craft')]); await Promise.resolve();
+    // 词条真正变化才清屏等待重扫。
+    expect(paint.size).toBe(0);
+    f.scanner.dispose();
+  });
+
+  it('ignores extension-rendered loading indicators and PDF decorations when deciding whether to rescan', async () => {
+    const f = sliced('<p>art</p>');
+    f.scanner.setEntries([saved('art')]); await vi.advanceTimersByTimeAsync(180); f.finish();
+    const paint = f.window.CSS.highlights.get(REENCOUNTER_HIGHLIGHT)!;
+    const before = f.changed.mock.calls.length;
+    const spinner = f.document.createElement('span'); spinner.className = 'fluent-read-loading';
+    spinner.setAttribute('data-fr-translation-owned', 'true'); spinner.textContent = 'translating';
+    f.document.body.appendChild(spinner);
+    const decoration = f.document.createElement('span');
+    decoration.setAttribute('data-fluentread-pdf-decoration', 'true'); decoration.textContent = 'pdf';
+    f.document.body.appendChild(decoration);
+    await Promise.resolve(); await vi.advanceTimersByTimeAsync(180);
+    // 扩展自有节点不算正文变化：不清屏、不触发重扫、也不回声。
+    expect(paint.size).toBe(1); expect(f.changed).toHaveBeenCalledTimes(before);
+    spinner.remove(); await Promise.resolve(); await vi.advanceTimersByTimeAsync(180);
+    expect(paint.size).toBe(1); expect(f.changed).toHaveBeenCalledTimes(before);
+    f.scanner.dispose();
+  });
+
+  it('reschedules on route changes and window resizes while keeping completed paint', async () => {
+    // 用默认的长页面，保证重扫跨越多个 rAF，才能观察到排帧行为。
+    const f = sliced();
+    f.scanner.setEntries([saved('art')]); await vi.advanceTimersByTimeAsync(180); f.finish();
+    const paint = f.window.CSS.highlights.get(REENCOUNTER_HIGHLIGHT)!;
+    expect(paint.size).toBe(2);
+    f.document.dispatchEvent(new f.window.Event('fluentread-route-change'));
+    f.window.dispatchEvent(new f.window.Event('resize'));
+    await vi.advanceTimersByTimeAsync(180);
+    expect(f.frames.size).toBe(1); expect(paint.size).toBe(2);
+    f.finish(); expect(paint.size).toBe(2);
+    f.scanner.dispose();
+  });
+
+  it('keeps a foreign highlight registration on disposal and only deletes its own paint', async () => {
+    const f = sliced('<p>art</p>');
+    f.scanner.setEntries([saved('art')]); await vi.advanceTimersByTimeAsync(180); f.finish();
+    f.scanner.dispose();
+    expect(f.window.CSS.highlights.has(REENCOUNTER_HIGHLIGHT)).toBe(false);
+
+    const g = sliced('<p>art</p>');
+    g.scanner.setEntries([saved('art')]); await vi.advanceTimersByTimeAsync(180); g.finish();
+    const foreign = new Set<Range>();
+    (g.window.CSS.highlights as unknown as Map<string, Set<Range>>).set(REENCOUNTER_HIGHLIGHT, foreign);
+    g.scanner.dispose();
+    // 注册表里不是自己的对象：不要误删别的特性的高亮。
+    expect(g.window.CSS.highlights.get(REENCOUNTER_HIGHLIGHT)).toBe(foreign);
+  });
+
   it('observes a discovered shadow root before yielding and cancels a paused scan when its text changes', async () => {
     const f = sliced('<div id="host"></div>'); const root = f.document.getElementById('host')!.attachShadow({mode: 'open'});
     root.innerHTML = '<p>art</p>' + '<span></span>'.repeat(10_000);

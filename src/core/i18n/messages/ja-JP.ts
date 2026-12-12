@@ -24,6 +24,7 @@ import {mimoRetirementLegacyText} from './mimoRetirement';
 import {pdfReadingMessages} from './pdfReading';
 import {informationHighlightMessages} from './informationHighlight';
 import reencounterText from './reencounter/ja-JP.json';
+import wordSourceText from './wordSource/ja-JP.json';
 import settingsCopyText from './settings-copy/ja-JP.json';
 import brandTaglines from './brand-taglines.json';
 import googleDriveText from './google-drive/ja-JP.json';
@@ -94,6 +95,7 @@ export const jaJPMessages: Record<keyof typeof enUSMessages, string> = {
     ...pdfReadingMessages['ja-JP'],
     ...informationHighlightMessages['ja-JP'],
     ...reencounterText,
+    ...wordSourceText,
     ...settingsCopyText.messages,
     "settings.headers.title": "送信元リクエストヘッダーを削除",
     "settings.headers.help": "完全一致ドメイン（サブドメイン除く）への拡張バックグラウンド通信のみ有効",
@@ -2302,6 +2304,12 @@ const jaJPLegacyTextBase: Readonly<Record<string, string>> = {
 };
 
 export const jaJPLegacyText: Readonly<Record<string, string>> = {
+    '词源同步开发期允许回环地址': '語源同期：ループバックアドレスを許可（開発用）',
+    '生词高亮（词源同步）': '単語ハイライト（語源同期）',
+    '词源四状态颜色标注': '語源4状態の色分け表示',
+    '把自建词源里的词按记忆状态标在网页英文与扩展译文上': '自前の語源の単語を記憶状態に応じてページ英語と拡張訳に色分け表示します',
+    '以自建词源服务为唯一词源：后台定时同步，四状态四色高亮，请求日志可查看': '自前の語源サービスが唯一のソース：バックグラウンド定期同期、4状態4色ハイライト、リクエストログ閲覧',
+    '生词高亮、词源同步、词源、生词、高亮、四状态、颜色、测试连接、立即刷新、请求日志、同步缓存、单词标注、划词高亮': '単語ハイライト、語源同期、語源、新しい単語、ハイライト、4状態、色、接続テスト、今すぐ更新、リクエストログ、同期キャッシュ、単語表示',
     ...sectionTranslationRulesLegacyText['ja-JP'],
     ...googleDriveText.legacy,
     ...compositeTranslationLegacyText['ja-JP'],

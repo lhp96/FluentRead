@@ -24,6 +24,7 @@ import {mimoRetirementLegacyText} from './mimoRetirement';
 import {pdfReadingMessages} from './pdfReading';
 import {informationHighlightMessages} from './informationHighlight';
 import reencounterText from './reencounter/es-ES.json';
+import wordSourceText from './wordSource/es-ES.json';
 import settingsCopyText from './settings-copy/es-ES.json';
 import brandTaglines from './brand-taglines.json';
 import googleDriveText from './google-drive/es-ES.json';
@@ -94,6 +95,7 @@ export const esESMessages: Record<keyof typeof enUSMessages, string> = {
     ...pdfReadingMessages['es-ES'],
     ...informationHighlightMessages['es-ES'],
     ...reencounterText,
+    ...wordSourceText,
     ...settingsCopyText.messages,
     "settings.headers.title": "Eliminar cabeceras de origen",
     "settings.headers.help": "Solo aplica a solicitudes en segundo plano del host exacto (sin subdominios)",
@@ -2298,6 +2300,12 @@ const esESLegacyTextBase: Readonly<Record<string, string>> = {
 };
 
 export const esESLegacyText: Readonly<Record<string, string>> = {
+    '词源同步开发期允许回环地址': 'Sincronización de fuente: permitir dirección de bucle local (solo desarrollo)',
+    '生词高亮（词源同步）': 'Resaltado de vocabulario (sincronización de fuente)',
+    '词源四状态颜色标注': 'Cuatro estados de fuente en colores',
+    '把自建词源里的词按记忆状态标在网页英文与扩展译文上': 'Marca las palabras de tu fuente según su estado de memorización en el inglés de las páginas y las traducciones de la extensión',
+    '以自建词源服务为唯一词源：后台定时同步，四状态四色高亮，请求日志可查看': 'Tu propio servicio de palabras es la única fuente: sincronización programada, resaltado de cuatro estados, registro consultable',
+    '生词高亮、词源同步、词源、生词、高亮、四状态、颜色、测试连接、立即刷新、请求日志、同步缓存、单词标注、划词高亮': 'resaltado de vocabulario, sincronización de fuente, fuente, palabras nuevas, resaltado, cuatro estados, colores, prueba de conexión, actualizar, registro de solicitudes, caché de sincronización, marcado',
     ...sectionTranslationRulesLegacyText['es-ES'],
     ...googleDriveText.legacy,
     ...compositeTranslationLegacyText['es-ES'],

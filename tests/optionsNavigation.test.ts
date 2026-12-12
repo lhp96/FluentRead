@@ -227,6 +227,16 @@ describe('settings control search', () => {
     }
   })
 
+  it('routes word-source searches into the learning center tab with a dedicated learning tab', () => {
+    expect(filterSettingsSearchTargets('词源同步')).toEqual([
+      expect.objectContaining({sectionId: 'settings-vocabulary', learningTab: 'wordSource'}),
+    ])
+    expect(filterSettingsSearchTargets('测试连接').map(item => item.id)).toEqual(['settings-word-source'])
+    for (const keyword of ['生词高亮', '请求日志', '四状态', '词源']) {
+      expect(filterSettingsSearchTargets(keyword).map(item => item.id)).toContain('settings-word-source')
+    }
+  })
+
   it('routes smart highlighting searches to the reading panel anchor without mixing bilingual search terms', () => {
     expect(SETTINGS_TABBED_SECTION_IDS.has('settings-translation')).toBe(false)
     const panels = settingsPagePanels['settings-translation']
