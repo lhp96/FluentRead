@@ -392,6 +392,20 @@ describe('高亮特性挂载', () => {
         expect(highlightNames(harness.window)).toEqual([]);
     });
 
+    it('遗留 http 回环 apiUrl 一律静止：不安装扫描器，也不向后台读状态', async () => {
+        // 开发期回环例外已移除：内容侧静止门按严格 HTTPS 口径复核，http 地址按未配置处理。
+        for (const apiUrl of ['http://127.0.0.1:8801', 'http://localhost:8801', 'http://[::1]:8801']) {
+            unmountWordSourceHighlight();
+            const harness = makeHarness('<p>apple</p>', {cache: {apple: 1}});
+            mockStore.config.wordSourceApiUrl = apiUrl;
+            mounted(harness);
+            await settle(harness);
+            expect(harness.sendMessage).not.toHaveBeenCalled();
+            expect(highlightNames(harness.window)).toEqual([]);
+        }
+        mockStore.config.wordSourceApiUrl = ORIGIN;
+    });
+
     it('缓存消息返回 undefined（尚未同步过）时不产生高亮', async () => {
         const harness = makeHarness('<p>apple</p>');
         mounted(harness);

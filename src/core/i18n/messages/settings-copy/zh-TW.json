@@ -159,5 +159,15 @@
     "settings.services.keys.hideValue": "隱藏金鑰",
     "settings.harness.promptContent": "提示詞內容"
   },
-  "legacy": {}
+  "legacy": {
+    "词源服务地址": "詞源服務位址",
+    "词源 pass 标色": "詞源「已認識」標色",
+    "词源 fuzzy 标色": "詞源「模糊」標色",
+    "词源 no 标色": "詞源「不認識」標色",
+    "词源 mastered 标色": "詞源「已掌握」標色",
+    "词源 pass 颜色": "詞源「已認識」顏色",
+    "词源 fuzzy 颜色": "詞源「模糊」顏色",
+    "词源 no 颜色": "詞源「不認識」顏色",
+    "词源 mastered 颜色": "詞源「已掌握」顏色"
+  }
 }

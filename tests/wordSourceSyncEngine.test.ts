@@ -192,13 +192,12 @@ describe('自动同步阈值判断', () => {
         expect(shouldAutoSync(inputs as Parameters<typeof shouldAutoSync>[0])).toBe(false);
     });
 
-    it('开发期回环开关与测试连接同口径：只有开关打开时 http 回环地址才算已验证主机', () => {
-        const loopback = 'http://127.0.0.1:8801';
-        const loopbackState = {...emptyWordSourceState(), verifiedHost: loopback, tokenFingerprint: fingerprintToken(TOKEN)};
-        const run = (allowLoopback: boolean) => shouldAutoSync({state: loopbackState, cache: null,
-            settings: {enabled: true, apiUrl: loopback, allowLoopback}, hasToken: true, inFlight: false, now: BASE_TIME});
-        expect(run(true)).toBe(true);
-        expect(run(false)).toBe(false);
+    it('http 地址（含本机回环 localhost/IPv4/IPv6）永远不算已验证主机：自动路径静止', () => {
+        for (const apiUrl of ['http://127.0.0.1:8801', 'http://localhost:8801', 'http://[::1]:8801', 'http://example.com']) {
+            const loopbackState = {...emptyWordSourceState(), verifiedHost: apiUrl, tokenFingerprint: fingerprintToken(TOKEN)};
+            expect(shouldAutoSync({state: loopbackState, cache: null,
+                settings: {enabled: true, apiUrl}, hasToken: true, inFlight: false, now: BASE_TIME})).toBe(false);
+        }
     });
 });
 
@@ -419,29 +418,18 @@ describe('同步引擎三类来源', () => {
         expect(fingerprintToken('')).toMatch(/^[0-9a-f]{8}$/u);
     });
 
-    it('开发期回环：仅当开关打开时 http://127.0.0.1 可用', async () => {
-        const closed = makeHarness({
-            settings: async () => ({enabled: true, apiUrl: 'http://127.0.0.1:8801'}),
-        });
-        closed.state.value = {...emptyWordSourceState(), verifiedHost: 'http://127.0.0.1:8801'};
-        await expect(createWordSourceSync(closed.ports).runSync('manual')).resolves.toEqual({kind: 'skipped', reason: 'unconfigured'});
-        expect(closed.fetch).not.toHaveBeenCalled();
-
-        const open = makeHarness({
-            settings: async () => ({enabled: true, apiUrl: 'http://127.0.0.1:8801', allowLoopback: true}),
-        });
-        open.state.value = {...emptyWordSourceState(), verifiedHost: 'http://127.0.0.1:8801', tokenFingerprint: fingerprintToken(TOKEN)};
-        open.fetch.mockResolvedValue(jsonResponse(grouped({apple: 1})));
-        await expect(createWordSourceSync(open.ports).runSync('manual')).resolves.toEqual({kind: 'ok', wordCount: 1});
-        expect(open.fetch.mock.calls[0][0]).toBe('http://127.0.0.1:8801/api/sync/words');
-
-        const publicHttp = makeHarness({
-            settings: async () => ({enabled: true, apiUrl: 'http://example.com', allowLoopback: true}),
-        });
-        await expect(createWordSourceSync(publicHttp.ports).runSync('test')).resolves.toEqual({kind: 'skipped', reason: 'unconfigured'});
+    it('http 回环与公网 http 一律按未配置拒绝：任何来源都不发起请求', async () => {
+        // 开发期回环例外已移除：遗留 http 配置即使带着匹配的 verifiedHost 也必须完全静止。
+        for (const apiUrl of ['http://127.0.0.1:8801', 'http://localhost:8801', 'http://[::1]:8801', 'http://example.com']) {
+            const h = makeHarness({settings: async () => ({enabled: true, apiUrl})});
+            h.state.value = {...emptyWordSourceState(), verifiedHost: apiUrl, tokenFingerprint: fingerprintToken(TOKEN)};
+            await expect(createWordSourceSync(h.ports).runSync('manual')).resolves.toEqual({kind: 'skipped', reason: 'unconfigured'});
+            await expect(createWordSourceSync(h.ports).runSync('test')).resolves.toEqual({kind: 'skipped', reason: 'unconfigured'});
+            expect(h.fetch).not.toHaveBeenCalled();
+        }
     });
 
-    it('apiUrl 非 https 时按未配置拒绝（originOf else 分支）', async () => {
+    it('apiUrl 非 https 时按未配置拒绝（normalizeWordSourceApiUrl 拒绝分支）', async () => {
         const h = makeHarness({settings: async () => ({enabled: true, apiUrl: 'http://word-source.example:9443'})});
         await expect(createWordSourceSync(h.ports).runSync('test')).resolves.toEqual({kind: 'skipped', reason: 'unconfigured'});
         expect(h.fetch).not.toHaveBeenCalled();

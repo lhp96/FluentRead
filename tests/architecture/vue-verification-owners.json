@@ -992,13 +992,6 @@
         "tests/pdfFigureCacheAndCorrection.test.ts"
       ],
       "scenario": "PDF 插图放大查看器译文标签原地点击校订、原始行索引映射、复制、存个人校订记忆与升入术语库"
-    },
-    "src/features/wordSource/ui/WordSourceHighlightSettings.vue": {
-      "kind": "behavior",
-      "tests": [
-        "tests/wordSourceSettings.test.ts"
-      ],
-      "scenario": "真实渲染词源设置面板：总开关、地址与令牌草稿、四状态开关与颜色、测试连接三种拒绝语义、请求日志与配置订阅刷新"
     }
   }
 }

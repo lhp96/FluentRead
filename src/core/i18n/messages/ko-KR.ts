@@ -2304,7 +2304,6 @@ const koKRLegacyTextBase: Readonly<Record<string, string>> = {
 };
 
 export const koKRLegacyText: Readonly<Record<string, string>> = {
-    '词源同步开发期允许回环地址': '단어 소스 동기화: 루프백 주소 허용(개발용)',
     '生词高亮（词源同步）': '단어 하이라이트(단어 소스 동기화)',
     '词源四状态颜色标注': '단어 소스 4상태 색 표시',
     '把自建词源里的词按记忆状态标在网页英文与扩展译文上': '자체 단어 소스의 단어를 암기 상태에 따라 페이지 영어와 확장 번역에 색으로 표시합니다',

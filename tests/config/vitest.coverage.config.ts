@@ -38,6 +38,7 @@ export default defineConfig({
                 'src/features/wordSource/protocol.ts',
                 'src/features/wordSource/syncEngine.ts',
                 'src/features/wordSource/content/highlighter.ts',
+                'src/features/wordSource/ui/WordSourceHighlightSettings.vue',
                 'src/services/site-adaptation/officialClient.ts',
                 'src/services/site-adaptation/officialUpdates.ts',
                 'src/app/content/htmlMediaFrame.ts',

@@ -2295,7 +2295,6 @@ const enUSLegacyTextBase: Readonly<Record<string, string>> = {
 };
 
 export const enUSLegacyText: Readonly<Record<string, string>> = {
-    '词源同步开发期允许回环地址': 'Word source sync: allow loopback address (dev only)',
     '生词高亮（词源同步）': 'Vocabulary highlighting (word-source sync)',
     '词源四状态颜色标注': 'Four word-source states colour-marked',
     '把自建词源里的词按记忆状态标在网页英文与扩展译文上': 'Mark words from your own word source by memory state on page English and extension translations',

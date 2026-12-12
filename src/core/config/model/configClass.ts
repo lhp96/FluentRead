@@ -412,7 +412,6 @@ export class Config {
     vocabularyBookEnabled: boolean; // 是否启用本地单词本 Beta
     vocabularyReencounterEnabled: boolean; // 阅读时轻量标记已收藏表达，独立于收藏入口
     wordSourceHighlightEnabled: boolean; // 生词高亮（词源同步）总开关，默认关闭
-    wordSourceDevAllowLoopback: boolean; // 开发期：允许 http 回环词源地址（127.0.0.1/localhost），默认关闭
     wordSourceApiUrl: string; // 词源服务 origin，仅允许 https://host[:port]，接口路径由同步实现拼接
     wordSourceStatePassEnabled: boolean; // 词源 pass（过筛通过）状态是否参与高亮
     wordSourceStateFuzzyEnabled: boolean; // 词源 fuzzy（模糊）状态是否参与高亮
@@ -681,7 +680,6 @@ export class Config {
         this.vocabularyBookEnabled = false; // Beta 默认关闭，由用户在单词本页面主动开启
         this.vocabularyReencounterEnabled = false; // 主动开启后才在网页中匹配收藏
         this.wordSourceHighlightEnabled = false; // 生词高亮默认关闭，须配置词源并通过测试连接
-        this.wordSourceDevAllowLoopback = false; // 开发期回环开关默认关闭，仅在本地调试时临时打开
         this.wordSourceApiUrl = ''; // 空值表示未配置；仅接受 https origin，路径由同步实现拼接
         this.wordSourceStatePassEnabled = false; // 默认 pass 不标色（现行规格）
         this.wordSourceStateFuzzyEnabled = true; // 默认 fuzzy 标色（现行规格）

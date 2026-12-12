@@ -4,7 +4,7 @@
  * 主要内容：同一后台实例共享同步服务；五条消息（测试连接/立即刷新/读状态/读缓存/读日志）经可信来源校验；
  * 安装时登记 60 分钟检查点闹钟并主动执行一次 20h 阈值判断（MV3 冷启动也会清空闹钟，幂等重建）；
  * 冷启动等待 configReady：启动检查、闹钟、测试连接与读状态都不把「配置尚未水合」误判成未配置；
- * 测试连接与自动同步共用同一份「开发期回环开关 + 地址」判定口径；
+ * 测试连接与自动同步共用同一份「严格 HTTPS 地址」判定口径，遗留 http 配置一律按未配置处理；
  * 读状态给页面的不是落盘原文，而是后台按当前配置与当前令牌重新派生的验证结论：令牌清空或更换后
  * verifiedHost 立即为空；读缓存时用同一次 get([cache, state]) 取回词表与验证状态这一份快照再复核，
  * 失效返回哨兵而不是旧词表，内容侧据此同步卸载扫描器；令牌本身永不离开后台（页面记录连指纹也不下发）。
@@ -23,7 +23,7 @@ import {
 import {
     createWordSourceSync, fingerprintToken, shouldAutoSync, type WordSourceSettingsSnapshot,
 } from '@/src/features/wordSource/syncEngine';
-import {resolveWordSourceOrigin} from '@/src/core/config/wordSource';
+import {normalizeWordSourceApiUrl} from '@/src/core/config/wordSource';
 import {
     WORD_SOURCE_CACHE_CHANGED_MESSAGE, WORD_SOURCE_CACHE_UNVERIFIED, WORD_SOURCE_READ_CACHE_MESSAGE,
     WORD_SOURCE_READ_LOG_MESSAGE, WORD_SOURCE_READ_STATE_MESSAGE, WORD_SOURCE_REFRESH_NOW_MESSAGE,
@@ -58,19 +58,18 @@ function currentToken(): string {
     return String(config.token?.['wordSource'] ?? '').trim();
 }
 
-/** 测试连接、自动同步与派生验证共用同一口径：开发期回环开关只在 core 纯函数里解释一次。 */
+/** 测试连接、自动同步与派生验证共用同一口径：地址只在 core 纯函数里解释一次，http 一律按未配置处理。 */
 function currentWordSourceSettings(): WordSourceSettingsSnapshot {
     return {
         enabled: config.wordSourceHighlightEnabled === true,
         apiUrl: config.wordSourceApiUrl,
-        allowLoopback: config.wordSourceDevAllowLoopback === true,
     };
 }
 
 /** 当前配置与令牌是否仍绑定同一份已验证结论：主机、令牌非空、令牌指纹三者同时成立。 */
 function isVerifiedForCurrentConfig(state: WordSourceStateRecord): boolean {
     const settings = currentWordSourceSettings();
-    const origin = resolveWordSourceOrigin(settings.apiUrl, settings.allowLoopback === true);
+    const origin = normalizeWordSourceApiUrl(settings.apiUrl);
     const token = currentToken();
     return Boolean(origin) && Boolean(token)
         && state.verifiedHost === origin && state.tokenFingerprint === fingerprintToken(token);

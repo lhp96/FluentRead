@@ -229,7 +229,6 @@ function normalizeSelectionAndTts(normalized: Config, source: Partial<Config>): 
     if (typeof normalized.wordSourceStateNoEnabled !== 'boolean') normalized.wordSourceStateNoEnabled = true;
     if (typeof normalized.wordSourceStateMasteredEnabled !== 'boolean') normalized.wordSourceStateMasteredEnabled = false;
     normalized.wordSourceApiUrl = normalizeWordSourceApiUrl(source.wordSourceApiUrl);
-    normalized.wordSourceDevAllowLoopback = source.wordSourceDevAllowLoopback === true;
     normalized.wordSourceStatePassColor = normalizeWordSourceColor(source.wordSourceStatePassColor, WORD_SOURCE_DEFAULT_COLORS.pass);
     normalized.wordSourceStateFuzzyColor = normalizeWordSourceColor(source.wordSourceStateFuzzyColor, WORD_SOURCE_DEFAULT_COLORS.fuzzy);
     normalized.wordSourceStateNoColor = normalizeWordSourceColor(source.wordSourceStateNoColor, WORD_SOURCE_DEFAULT_COLORS.no);

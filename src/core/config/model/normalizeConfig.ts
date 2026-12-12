@@ -21,6 +21,9 @@ const RETIRED_OR_INTERNAL_CONFIG_KEYS = new Set<string>([
     'xGrokAutoTranslateEnabled',
     'translationStatus',
     'disableAnimations',
+    // 词源「开发期允许 http 回环」开关已随严格 HTTPS 口径退役：旧存储里的残留键必须丢弃，
+    // 否则会随导出/云同步继续分叉存储语义；遗留的 http apiUrl 由 normalizeWordSourceApiUrl 归一化为空。
+    'wordSourceDevAllowLoopback',
     // __fluentConfigRevision 只用于 storage 的写入顺序判断，不能进入运行时
     // 配置或历史快照，否则默认配置与同值的页面快照会因内部字段不同而无法去重。
     '__fluentConfigRevision',

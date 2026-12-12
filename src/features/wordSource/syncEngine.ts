@@ -8,7 +8,7 @@
  * 模块边界：网络、存储、广播与随机源全部由端口注入；本文件不触碰浏览器 API，可在测试中全量模拟。
  */
 import {setOwnProperty} from '@/src/core/config/model/clone';
-import {resolveWordSourceOrigin, WORD_SOURCE_STATES, WORD_SOURCE_SYNC_PATH} from '@/src/core/config/wordSource';
+import {normalizeWordSourceApiUrl, WORD_SOURCE_STATES, WORD_SOURCE_SYNC_PATH} from '@/src/core/config/wordSource';
 import type {WordSourceCacheRecord, WordSourceLogEntry, WordSourceStateRecord} from './cacheModel';
 import {
     WORD_SOURCE_MAX_WORDS, WORD_SOURCE_NAME_MAX_LENGTH, WORD_SOURCE_RESPONSE_MAX_BYTES,
@@ -25,8 +25,6 @@ export const WORD_SOURCE_DEFAULT_COOLDOWN_MS = 30 * 60 * 1000;
 export interface WordSourceSettingsSnapshot {
     enabled: boolean;
     apiUrl: string;
-    /** 开发期开关：允许 http 回环地址；缺省按关闭处理。 */
-    allowLoopback?: boolean;
 }
 
 export interface WordSourceSyncPorts {
@@ -142,7 +140,8 @@ export function shouldAutoSync(inputs: {
 }): boolean {
     const {state, cache, settings, hasToken, inFlight, now} = inputs;
     if (!settings.enabled || !settings.apiUrl || !hasToken) return false;
-    const origin = resolveWordSourceOrigin(settings.apiUrl, settings.allowLoopback === true);
+    // 严格 HTTPS 口径：遗留 http 配置归一化为空 origin，自动路径直接静止。
+    const origin = normalizeWordSourceApiUrl(settings.apiUrl);
     if (!origin || state.verifiedHost !== origin) return false;
     // 401 后自动路径完全静止：避免每小时重试加速服务端拉黑，恢复只能靠手动测试或刷新。
     if (state.lastErrorCode === 'auth') return false;
@@ -291,7 +290,7 @@ export function createWordSourceSync(ports: WordSourceSyncPorts) {
     async function runSync(source: WordSourceRequestSource): Promise<WordSourceOutcome> {
         const now = ports.now();
         const settings = await ports.settings();
-        const origin = resolveWordSourceOrigin(settings.apiUrl, settings.allowLoopback === true);
+        const origin = normalizeWordSourceApiUrl(settings.apiUrl);
         const token = (await ports.token()).trim();
         if (!origin || !token) return {kind: 'skipped', reason: 'unconfigured'};
         const state = await loadState();

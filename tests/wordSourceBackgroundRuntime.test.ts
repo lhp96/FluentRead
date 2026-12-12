@@ -6,7 +6,7 @@
  * 冷启动配置延迟水合：启动检查、闹钟、测试连接与读状态都等到 configReady 后再判定，首次加载令牌不广播；
  * 令牌清空/更换后读状态派生为空 verifiedHost（页面拿不到令牌/指纹），读缓存返回未验证哨兵而不是旧词表；
  * 令牌变化广播一次且监听幂等；广播失败记录脱敏告警并按 500ms/1.5s/4s 有界重试，恢复后不再重试；
- * 自动同步与测试连接共用开发期回环开关：开关打开时 http 回环地址自动取数，关闭时保持静止。
+ * 遗留 http 配置（含本机回环）一律按未配置处理：自动同步与测试连接保持静止，派生验证对页面返回未验证。
  * 模块边界：只验证装配与门控契约；引擎语义由 wordSourceSyncEngine.test.ts 单独覆盖。
  */
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -27,7 +27,7 @@ const verifiedState = () => ({
 const extensionId = 'fixture-wordsource-extension';
 const defaultConfig = () => ({
     wordSourceHighlightEnabled: true, wordSourceApiUrl: 'https://word-source.example:9443',
-    wordSourceDevAllowLoopback: false, token: {'wordSource': 'tok-test'} as Record<string, string>,
+    token: {'wordSource': 'tok-test'} as Record<string, string>,
 });
 const configState = defaultConfig();
 
@@ -547,29 +547,32 @@ describe('词源同步后台装配', () => {
         expect(attempts).toBe(3);
     });
 
-    it('自动同步与测试连接同口径：开发期开关打开时 http 回环地址可自动取数', async () => {
-        const {store} = mockBrowser();
+    it('遗留 http 配置（含 localhost/回环 IPv4/IPv6）完全静止：自动同步、测试连接与派生验证都不发起请求', async () => {
+        const {ports, store} = mockBrowser();
+        // 开发期回环例外已移除：落盘里即使留着当时验证成功的 http 主机结论，也必须整体按未配置处理。
         configState.wordSourceApiUrl = 'http://127.0.0.1:8801';
-        configState.wordSourceDevAllowLoopback = true;
-        store.set(WORD_SOURCE_STATE_KEY, {...emptyWordSourceState(),
-            verifiedHost: 'http://127.0.0.1:8801', tokenFingerprint: fingerprintToken('tok-test')});
-        const runtime = await import('@/src/app/background/wordSourceSyncRuntime');
-        runtime.installWordSourceSyncMaintenance(async () => undefined);
-        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-        expect(fetch).toHaveBeenCalledWith('http://127.0.0.1:8801/api/sync/words', expect.objectContaining({method: 'GET'}));
-        await vi.waitFor(() => expect(store.get(WORD_SOURCE_CACHE_KEY)).toMatchObject({words: {apple: 1}}));
-    });
-
-    it('自动同步与测试连接同口径：开发期开关关闭时 http 回环地址保持静止', async () => {
-        const {store} = mockBrowser();
-        configState.wordSourceApiUrl = 'http://127.0.0.1:8801';
-        configState.wordSourceDevAllowLoopback = false;
         store.set(WORD_SOURCE_STATE_KEY, {...emptyWordSourceState(),
             verifiedHost: 'http://127.0.0.1:8801', tokenFingerprint: fingerprintToken('tok-test')});
         const runtime = await import('@/src/app/background/wordSourceSyncRuntime');
         runtime.installWordSourceSyncMaintenance(async () => undefined);
         await vi.waitFor(() => expect(browser.alarms.create).toHaveBeenCalled());
+        // 启动阈值检查：遗留 http 地址按未配置处理，保持静止。
         await new Promise(resolve => {setTimeout(resolve, 20);});
+        expect(fetch).not.toHaveBeenCalled();
+        const [testConnection, , readState, readCache] = runtime.createWordSourceBackgroundHandlers();
+        const settings = {id: extensionId, url: ports.runtime.getURL('/options.html')};
+        const content = {id: extensionId, url: 'https://page.example/a'};
+        for (const apiUrl of ['http://127.0.0.1:8801', 'http://localhost:8801', 'http://[::1]:8801']) {
+            configState.wordSourceApiUrl = apiUrl;
+            store.set(WORD_SOURCE_STATE_KEY, {...emptyWordSourceState(),
+                verifiedHost: apiUrl, tokenFingerprint: fingerprintToken('tok-test')});
+            await expect(testConnection.handle({type: WORD_SOURCE_TEST_CONNECTION_MESSAGE}, {sender: settings}))
+                .resolves.toEqual({kind: 'skipped', reason: 'unconfigured'});
+            await expect(readState.handle({type: WORD_SOURCE_READ_STATE_MESSAGE}, {sender: content}))
+                .resolves.toMatchObject({verifiedHost: ''});
+            await expect(readCache.handle({type: WORD_SOURCE_READ_CACHE_MESSAGE}, {sender: content}))
+                .resolves.toBe(WORD_SOURCE_CACHE_UNVERIFIED);
+        }
         expect(fetch).not.toHaveBeenCalled();
     });
 

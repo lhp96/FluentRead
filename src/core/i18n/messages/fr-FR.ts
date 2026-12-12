@@ -2298,7 +2298,6 @@ const frFRLegacyTextBase: Readonly<Record<string, string>> = {
 };
 
 export const frFRLegacyText: Readonly<Record<string, string>> = {
-    '词源同步开发期允许回环地址': 'Synchro de source : autoriser l\'adresse de bouclage (dev uniquement)',
     '生词高亮（词源同步）': 'Surlignage du vocabulaire (synchro de source)',
     '词源四状态颜色标注': 'Quatre états de source en couleurs',
     '把自建词源里的词按记忆状态标在网页英文与扩展译文上': 'Marque les mots de votre source selon leur état mémoriel sur l\'anglais des pages et les traductions de l\'extension',

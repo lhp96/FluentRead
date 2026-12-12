@@ -503,7 +503,6 @@ const FIELD_DEFINITIONS: Record<string, FieldDefinition> = {
     vocabularyReencounterEnabled: {group: 'tools', label: '再次遇见收藏表达', format: formatBoolean},
     wordSourceHighlightEnabled: {group: 'tools', label: '生词高亮（词源同步）', format: formatBoolean},
     wordSourceApiUrl: {group: 'tools', label: '词源服务地址', format: formatValue},
-    wordSourceDevAllowLoopback: {group: 'tools', label: '词源同步开发期允许回环地址', format: formatBoolean},
     wordSourceStatePassEnabled: {group: 'tools', label: '词源 pass 标色', format: formatBoolean},
     wordSourceStateFuzzyEnabled: {group: 'tools', label: '词源 fuzzy 标色', format: formatBoolean},
     wordSourceStateNoEnabled: {group: 'tools', label: '词源 no 标色', format: formatBoolean},

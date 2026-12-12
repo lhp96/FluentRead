@@ -2300,7 +2300,6 @@ const esESLegacyTextBase: Readonly<Record<string, string>> = {
 };
 
 export const esESLegacyText: Readonly<Record<string, string>> = {
-    '词源同步开发期允许回环地址': 'Sincronización de fuente: permitir dirección de bucle local (solo desarrollo)',
     '生词高亮（词源同步）': 'Resaltado de vocabulario (sincronización de fuente)',
     '词源四状态颜色标注': 'Cuatro estados de fuente en colores',
     '把自建词源里的词按记忆状态标在网页英文与扩展译文上': 'Marca las palabras de tu fuente según su estado de memorización en el inglés de las páginas y las traducciones de la extensión',

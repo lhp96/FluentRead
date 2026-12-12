@@ -284,7 +284,6 @@ const VISIBLE_FIELDS: Record<string, string> = {
     vocabularyReencounterEnabled: '再次遇见收藏表达',
     wordSourceHighlightEnabled: '生词高亮（词源同步）',
     wordSourceApiUrl: '词源服务地址',
-    wordSourceDevAllowLoopback: '词源同步开发期允许回环地址',
     wordSourceStatePassEnabled: '词源 pass 标色',
     wordSourceStateFuzzyEnabled: '词源 fuzzy 标色',
     wordSourceStateNoEnabled: '词源 no 标色',

@@ -2304,7 +2304,6 @@ const jaJPLegacyTextBase: Readonly<Record<string, string>> = {
 };
 
 export const jaJPLegacyText: Readonly<Record<string, string>> = {
-    '词源同步开发期允许回环地址': '語源同期：ループバックアドレスを許可（開発用）',
     '生词高亮（词源同步）': '単語ハイライト（語源同期）',
     '词源四状态颜色标注': '語源4状態の色分け表示',
     '把自建词源里的词按记忆状态标在网页英文与扩展译文上': '自前の語源の単語を記憶状態に応じてページ英語と拡張訳に色分け表示します',

@@ -1786,7 +1786,6 @@ export const zhTWMessages: MessageCatalog = {
 };
 
 export const zhTWLegacyText: Readonly<Record<string, string>> = {
-    '词源同步开发期允许回环地址': '詞源同步開發期允許回環位址',
     '生词高亮（词源同步）': '生詞高亮（詞源同步）',
     '词源四状态颜色标注': '詞源四狀態顏色標註',
     '把自建词源里的词按记忆状态标在网页英文与扩展译文上': '把自建詞源裡的詞按記憶狀態標在網頁英文與擴充譯文上',

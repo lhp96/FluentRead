@@ -16,7 +16,7 @@ import {config, subscribeConfig} from '@/src/services/config/store';
 import type {Config} from '@/src/core/config/model';
 import {installExpressionScanner, type ExpressionScanner} from '@/src/features/vocabulary/content/public';
 import {
-    resolveWordSourceOrigin, WORD_SOURCE_DEFAULT_COLORS, WORD_SOURCE_STATES, normalizeWordSourceColor, type WordSourceState,
+    normalizeWordSourceApiUrl, WORD_SOURCE_DEFAULT_COLORS, WORD_SOURCE_STATES, normalizeWordSourceColor, type WordSourceState,
 } from '@/src/core/config/wordSource';
 import {WORD_SOURCE_CACHE_KEY, WORD_SOURCE_STATE_KEY, parseWordSourceCacheRecord, parseWordSourceStateRecord} from '../cacheModel';
 import {
@@ -174,7 +174,8 @@ export function mountWordSourceHighlight(ctx: ContentScriptContext, signal: Abor
     async function reconcile(): Promise<void> {
         const generation = ++instance.generation;
         const apiUrl = config.wordSourceApiUrl;
-        const origin = resolveWordSourceOrigin(apiUrl, config.wordSourceDevAllowLoopback === true);
+        // 严格 HTTPS 静止门：遗留 http 配置归一化为空 origin，扫描器不安装也不读状态。
+        const origin = normalizeWordSourceApiUrl(apiUrl);
         let verified = false;
         let stateFailed = false;
         if (origin) {
