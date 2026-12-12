@@ -24,6 +24,9 @@ import {
     WORD_SOURCE_CACHE_UNVERIFIED, WORD_SOURCE_READ_CACHE_MESSAGE, WORD_SOURCE_READ_STATE_MESSAGE,
 } from '@/src/features/wordSource/protocol';
 import {WORD_SOURCE_DEFAULT_COLORS, WORD_SOURCE_STATES} from '@/src/core/config/wordSource';
+import {TranslationCandidateCore} from '@/src/core/translation/engine';
+import {compileSiteRulePack} from '@/src/core/site-adaptation/compiler';
+import {builtinSiteRulePack} from '@/src/core/site-adaptation/catalog';
 
 const ORIGIN = 'https://word-source.example:9443';
 
@@ -130,12 +133,12 @@ function makeHarness(domHtml: string, options: {verified?: boolean; cache?: Reco
     return {store, sendMessage: mockBrowser.runtime.sendMessage as Harness['sendMessage'], storageListeners, window, document, frames, drain};
 }
 
-function mounted(harness: Harness): void {
+function mounted(harness: Harness, shouldSkipElement: (element: Element) => boolean = () => false): void {
     vi.useFakeTimers();
     mountWordSourceHighlight(
         {isInvalid: false, onInvalid: () => undefined} as never,
         {aborted: false, addEventListener: vi.fn(), removeEventListener: vi.fn()} as unknown as AbortSignal,
-        {readTranslationRoot: readVisibleTranslationRoot},
+        {readTranslationRoot: readVisibleTranslationRoot, shouldSkipElement},
     );
     void harness;
 }
@@ -311,6 +314,22 @@ describe('高亮特性挂载', () => {
         expect(no.map(range => range.toString())).toEqual(['dog']);
         // 译文容器被放行（fuzzy 含双语容器里的 apple），spinner 与扩展 UI 文字绝不标色
         expect(no).toHaveLength(1);
+    });
+
+    it('B 站评论规则和用户排除选择器保护相应节点及其子树', async () => {
+        const harness = makeHarness([
+            '<main><p id="prose">apple</p><div id="commentapp"><span id="nested">dog</span></div><p class="no-translate">bird</p></main>',
+        ].join(''), {cache: {apple: 1, dog: 2, bird: 2}});
+        const core = new TranslationCandidateCore({
+            url: new URL('https://www.bilibili.com/video/example'),
+            adapters: compileSiteRulePack(builtinSiteRulePack),
+            excludedSelectors: ['.no-translate'],
+        });
+        mounted(harness, element => core.shouldStayOriginal(element));
+        await settle(harness);
+        const highlights = (harness.window.CSS as {highlights: Map<string, Set<{toString(): string}>>}).highlights;
+        expect([...highlights.get('fluentread-wordsource-state-fuzzy') ?? []].map(range => range.toString())).toEqual(['apple']);
+        expect(harness.document.body.textContent).toContain('dog');
     });
 
     it('仅译文模式的闭合 Shadow 内容经端口被扫描', async () => {
@@ -513,7 +532,7 @@ describe('高亮特性挂载', () => {
         mountWordSourceHighlight(
             invalid as never,
             {aborted: false, addEventListener: vi.fn(), removeEventListener: vi.fn()} as unknown as AbortSignal,
-            {readTranslationRoot: readVisibleTranslationRoot},
+            {readTranslationRoot: readVisibleTranslationRoot, shouldSkipElement: () => false},
         );
         await vi.advanceTimersByTimeAsync(10);
         const beforeInvalid = sendMessage.mock.calls.length;
@@ -550,7 +569,9 @@ describe('高亮特性挂载', () => {
         const harness = makeHarness('<p>apple</p>', {cache: {apple: 1}});
         const abortListener = vi.fn();
         const signal = {aborted: false, addEventListener: vi.fn((_type: string, listener: () => void) => {abortListener.mockImplementationOnce(listener); listener();}), removeEventListener: vi.fn()} as unknown as AbortSignal;
-        mountWordSourceHighlight({isInvalid: false, onInvalid: () => undefined} as never, signal, {readTranslationRoot: readVisibleTranslationRoot});
+        mountWordSourceHighlight({isInvalid: false, onInvalid: () => undefined} as never, signal, {
+            readTranslationRoot: readVisibleTranslationRoot, shouldSkipElement: () => false,
+        });
         expect(mockBrowser.storage.onChanged.removeListener).toHaveBeenCalled();
         expect(highlightNames(harness.window)).toEqual([]);
         void abortListener;

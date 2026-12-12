@@ -92,6 +92,8 @@ export function unmountWordSourceHighlight(): void { owner?.dispose(); owner = u
 export interface WordSourceHighlightDeps {
     /** 仅译文模式的闭合 Shadow 只读端口，由组合层注入（app 层经 full-page-translation 公共入口接线）。 */
     readTranslationRoot: (host: Element) => ShadowRoot | undefined;
+    /** 复用当前页面翻译核心的保护判定，避免高亮越过网站规则排除区。 */
+    shouldSkipElement: (element: Element) => boolean;
 }
 
 export function mountWordSourceHighlight(ctx: ContentScriptContext, signal: AbortSignal, deps: WordSourceHighlightDeps): void {
@@ -154,6 +156,7 @@ export function mountWordSourceHighlight(ctx: ContentScriptContext, signal: Abor
             css,
             scanOptions: {
                 allowElement: isWordSourceTranslationOutput,
+                shouldSkipElement: deps.shouldSkipElement,
                 extraRoots: () => wordSourceExtraRoots(document, deps.readTranslationRoot),
             },
         });

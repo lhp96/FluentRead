@@ -11,7 +11,8 @@ import {isWritingPage} from '@/src/core/config/writing';
 import type {ContentFeatureDefinition} from './featureRegistry';
 import browser from 'webextension-polyfill';
 import {mountShareCard, unmountShareCard, isShareCardMounted} from '@/src/features/share-card/public';
-import {readVisibleTranslationRoot} from '@/src/features/full-page-translation/content/public';
+import {readVisibleTranslationRoot, subscribeFullPageTranslationProgress} from '@/src/features/full-page-translation/content/public';
+import {getCurrentTranslationCore} from '@/src/core/translation/current';
 
 type VocabularyReencounterPublic = typeof import('@/src/features/vocabulary/content/public');
 let loadedVocabularyReencounter: VocabularyReencounterPublic | null = null;
@@ -25,15 +26,53 @@ let wordSourceHighlightLoadGeneration = 0;
 export async function mountLazyWordSourceHighlight(ctx: ContentScriptContext, signal: AbortSignal): Promise<void> {
     if (import.meta.env.BROWSER === 'userscript') return;
     const generation = ++wordSourceHighlightLoadGeneration;
-    const mod = loadedWordSourceHighlight ?? (loadedWordSourceHighlight = await import('@/src/features/wordSource/content/public'));
-    if (generation !== wordSourceHighlightLoadGeneration || signal.aborted || ctx.isInvalid) return;
-    mod.mountWordSourceHighlight(ctx, signal, {readTranslationRoot: readVisibleTranslationRoot});
+    let mod = loadedWordSourceHighlight;
+    if (!mod) mod = await import('@/src/features/wordSource/content/public');
+    if (generation === wordSourceHighlightLoadGeneration && !signal.aborted && !ctx.isInvalid) {
+        mod.mountWordSourceHighlight(ctx, signal, {
+            readTranslationRoot: readVisibleTranslationRoot,
+            shouldSkipElement: element => getCurrentTranslationCore('content').shouldStayOriginal(element),
+        });
+        loadedWordSourceHighlight = mod;
+    }
 }
 
 export function unmountLazyWordSourceHighlight(): void {
     if (import.meta.env.BROWSER === 'userscript') return;
     wordSourceHighlightLoadGeneration += 1;
     loadedWordSourceHighlight?.unmountWordSourceHighlight();
+}
+
+/** 首段译文出现后才扫描。全文会话可能只发现离屏内容、翻译失败，或在恢复原文前仍有请求在途。 */
+function createWordSourceHighlightFeature(config: Config, capabilities: BrowserCapabilities): ContentFeatureDefinition {
+    let dispose: (() => void) | undefined;
+    return {
+        id: 'word-source-highlight',
+        isEnabled: () => capabilities.browser !== 'userscript' && config.on && config.wordSourceHighlightEnabled === true
+            && !browser.extension.inIncognitoContext,
+        mount({ctx, signal}) {
+            let highlighting = false;
+            const stop = subscribeFullPageTranslationProgress(({active, completed}) => {
+                // 增量翻译会频繁发布进度，只有从零到有或最后一段消失时才需要切换扫描器。
+                const visible = active && Boolean(completed);
+                if (visible === highlighting) return;
+                highlighting = visible;
+                if (!visible) return unmountLazyWordSourceHighlight();
+                void mountLazyWordSourceHighlight(ctx, signal).catch(error => {
+                    console.error('[FluentRead] 生词高亮挂载失败', error);
+                });
+            });
+            const cleanup = () => {
+                stop();
+                signal.removeEventListener('abort', cleanup);
+                dispose = undefined;
+                if (highlighting) unmountLazyWordSourceHighlight();
+            };
+            dispose = cleanup;
+            signal.addEventListener('abort', cleanup, {once: true});
+        },
+        unmount: () => dispose?.(),
+    };
 }
 
 /** 仅在词汇重遇启用时按需动态导入扫描器与浮层生命周期，避免冷启动期解析未启用模块。 */
@@ -99,7 +138,7 @@ export function createLearningContentFeatures(ctx: ContentScriptContext, config:
     let unmountMaterial: (() => void) | null = null;
     return [
         {id: 'vocabulary-reencounter', isEnabled: () => capabilities.browser !== 'userscript' && config.vocabularyReencounterEnabled === true && !browser.extension.inIncognitoContext, mount: runtime => mountLazyVocabularyReencounter(runtime.ctx, runtime.signal), unmount: unmountLazyVocabularyReencounter},
-        {id: 'word-source-highlight', isEnabled: () => capabilities.browser !== 'userscript' && config.wordSourceHighlightEnabled === true && !browser.extension.inIncognitoContext, mount: runtime => mountLazyWordSourceHighlight(runtime.ctx, runtime.signal), unmount: unmountLazyWordSourceHighlight},
+        createWordSourceHighlightFeature(config, capabilities),
         ...(import.meta.env.BROWSER === 'userscript' ? [] : [
             {
                 id: 'material-resume',

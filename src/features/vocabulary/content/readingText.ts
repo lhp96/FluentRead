@@ -18,6 +18,8 @@ export interface ReadingScan<E extends ScanEntry = ReencounterEntry> {occurrence
 export interface ReadingScanOptions {
     /** 基础排除之上额外放行的元素（例如扩展自渲染的译文输出容器）；只放行该元素自身，其子树仍按基础排除逐元素判定。 */
     allowElement?: (element: Element) => boolean;
+    /** 跳过翻译核心判定为受保护的元素及其子树，保持阅读扫描与当前页面翻译边界一致。 */
+    shouldSkipElement?: (element: Element) => boolean;
     /** 额外扫描根：闭合 Shadow 内的译文由调用方经只读端口提供，与主遍历合并收集与匹配。 */
     extraRoots?: () => readonly ShadowRoot[];
 }
@@ -68,6 +70,7 @@ function* collectReadingGroupsWork(document: Document, onRoot?: (root: ShadowRoo
         if (node.nodeType !== 1) continue;
         const element = node as HTMLElement;
         if (element.matches(excluded) && !(options?.allowElement?.(element) ?? false)) { current = undefined; continue; }
+        if (options?.shouldSkipElement?.(element)) { current = undefined; continue; }
         const blockTag = blocks.test(element.tagName);
         if (blockTag && element !== rootElement) {
             const box = element.getBoundingClientRect();
