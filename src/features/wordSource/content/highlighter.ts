@@ -3,7 +3,8 @@
  * 文件职责：词源生词高亮的内容特性：把缓存词表按四状态标在页面英文正文与扩展自渲染译文上。
  * 主要内容：复用 vocabulary 通用表达扫描器（分帧扫描、MutationObserver、CSS Custom Highlight API、卸载清理）；
  * 四状态各一把高亮注册名与颜色，关闭的状态不进索引不绘制；扫描范围 = 页面英文正文 + 扩展自渲染译文输出容器（谓词放行，
- * 指示器/浮层等其余扩展 UI 绝不扫入）+ 闭合 Shadow 内的仅译文内容（经 visibleTranslation 只读端口）；零点击交互。
+ * 指示器/浮层等其余扩展 UI 绝不扫入）+ 闭合 Shadow 内的仅译文内容（经 visibleTranslation 只读端口；页面开放 Shadow 内的
+ * 宿主按主遍历回传的开放根补齐查找，不做第二次全页扫描；宿主的组合祖先被保护/排除规则拦下时整根放弃）；零点击交互。
  * 静止门：总开关关闭、未配置或未通过测试连接（verifiedHost 与当前配置地址不符）时不安装扫描器；
  * 缓存与状态一律经后台消息读取（内容脚本无权访问 storage.local）；读缓存返回「验证已失效」哨兵时立即卸载扫描器，
  * 即使广播晚到也不会先亮后灭；重建以广播为主路径；
@@ -63,10 +64,21 @@ export function isWordSourceTranslationOutput(element: Element): boolean {
         && (element.classList.contains('fluent-read-bilingual-content') || element.classList.contains('fluent-read-single-content'));
 }
 
-/** 仅译文模式的闭合 Shadow 根：宿主经只读端口换取受控根，宿主自身（原文）留在主遍历的排除里。 */
-export function wordSourceExtraRoots(document: Document, readTranslationRoot: (host: Element) => ShadowRoot | undefined): ShadowRoot[] {
+/**
+ * 仅译文模式的闭合 Shadow 根：宿主经只读端口换取受控根，宿主自身（原文）留在主遍历的排除里。
+ * 页面开放 Shadow 内的宿主按 openRoots（主遍历回传、实际抵达的开放根）补齐查找，不做第二次全页扫描；
+ * 宿主的组合祖先被基础排除或站点保护拦下时由收集器整根放弃（见 readingText 的额外根边界），闭合 Shadow 译文不绕过页面保护区域。
+ */
+export function wordSourceExtraRoots(
+    document: Document,
+    readTranslationRoot: (host: Element) => ShadowRoot | undefined,
+    openRoots: readonly ShadowRoot[] = [],
+): ShadowRoot[] {
+    const selector = '.fluent-read-single-slot[data-fr-translation-owned="true"]';
+    const hosts = [...document.querySelectorAll(selector)];
+    for (const openRoot of openRoots) hosts.push(...openRoot.querySelectorAll(selector));
     const roots: ShadowRoot[] = [];
-    for (const host of document.querySelectorAll('.fluent-read-single-slot[data-fr-translation-owned="true"]')) {
+    for (const host of hosts) {
         const root = readTranslationRoot(host);
         if (root) roots.push(root);
     }
@@ -157,7 +169,7 @@ export function mountWordSourceHighlight(ctx: ContentScriptContext, signal: Abor
             scanOptions: {
                 allowElement: isWordSourceTranslationOutput,
                 shouldSkipElement: deps.shouldSkipElement,
-                extraRoots: () => wordSourceExtraRoots(document, deps.readTranslationRoot),
+                extraRoots: openRoots => wordSourceExtraRoots(document, deps.readTranslationRoot, openRoots),
             },
         });
         instance.installedCss = css;

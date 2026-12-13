@@ -1,7 +1,7 @@
 /**
  * @file src/features/vocabulary/content/scanner.ts
  * 文件职责：在阅读期间绘制收藏表达并协调动态网页、滚动、点击与失效清理。
- * 主要内容：按约 4ms 或工作检查点预算分帧扫描并取消旧工作，支持将遍历和 MutationObserver 严格限定在可选 scopeRoot 内以隔绝外部界面变更，完成后替换绘制；词条身份、表达与顺序未变时复用匹配索引，每次仍复制最新记录并重扫；复用文档公共规则，仅为缺失规则及命中 Shadow 根装样式，完整释放资源并保留宿主点击。高亮注册名、样式标记、样式文本与条目类型由调用方注入，「再次相遇」经 installReencounterScanner 以默认参数复用同一机制。
+ * 主要内容：按约 4ms 或工作检查点预算分帧扫描并取消旧工作，支持将遍历和 MutationObserver 严格限定在可选 scopeRoot 内以隔绝外部界面变更，完成后替换绘制；滚动与尺寸变化在扫描完成时按最终视口补扫，持续滚动下最多作废一轮、之后每轮提交进展，避免每轮都在提交前被作废；词条身份、表达与顺序未变时复用匹配索引，每次仍复制最新记录并重扫；复用文档公共规则，仅为缺失规则及命中 Shadow 根装样式，完整释放资源并保留宿主点击。高亮注册名、样式标记、样式文本与条目类型由调用方注入，「再次相遇」经 installReencounterScanner 以默认参数复用同一机制。
  * 模块边界：不访问数据库、配置或模型，不截获链接、输入或选区，不记录掌握状态；生命周期和卡片展示由内容挂载器注入。
  */
 import {createExpressionIndex, type ExpressionIndex, type ReencounterEntry} from '../domain/reencounter';
@@ -43,6 +43,9 @@ export function removeRangesForNode(paints: Iterable<Set<Range>>, target: Node):
 }
 
 const TRANSLATION_OWNED = '[data-fr-translation-owned="true"]';
+const SCAN_DELAY_MS = 180;
+const TRANSLATION_SCAN_DELAY_MS = 30;
+const VIEWPORT_RESCAN_DELAY_MS = 0;
 /** 译文容器内的变更：译文刚落地、用户正在看这几段，用更短的合并窗口尽快贴上高亮。 */
 export function isTranslationMutation(record: Pick<MutationRecord, 'type' | 'target' | 'addedNodes' | 'removedNodes'>): boolean {
     const elementOf = (node: Node): Element | null => node.nodeType === 1 ? node as Element : node.parentElement;
@@ -75,6 +78,10 @@ export function installExpressionScanner<E extends ScanEntry>(document: Document
     let timer: number | undefined;
     let frame: number | undefined;
     let work: Generator<undefined, ReadingScan<E>> | undefined;
+    let viewportChanged = false;
+    // 本轮视口变化已经作废过一轮扫描：持续滚动时下一轮直接提交，保证有限时间内有进展；
+    // 安静的一轮扫描（无视口变化）后复位，让下一次滚动仍能先丢弃一轮旧裁剪结果。
+    let viewportRescan = false;
     let generation = 0;
     let disposed = false;
     const owned = (node: Node): boolean => {
@@ -104,22 +111,23 @@ export function installExpressionScanner<E extends ScanEntry>(document: Document
     }
     function cancelWork(): void {
         generation += 1;
+        viewportChanged = false;
         if (frame !== undefined) view.cancelAnimationFrame(frame);
         frame = undefined;
         const pending = work; work = undefined;
         pending?.return({occurrences: empty, roots: [document]});
     }
-    /**
-     * 合并式调度：滚动与尺寸变化不取消在跑的扫描——否则连续滚动时每轮扫描都在提交前被作废，
-     * 页面会长时间没有任何新绘制（表现为「滚着滚着高亮没了」）。需要丢弃在跑结果的触发源
-     * （词条集合变化、DOM 结构变化、路由切换）由调用方显式传 cancel。
-     */
-    function schedule(options: {cancel?: boolean; delay?: number} = {}): void {
+    function schedule(delay = SCAN_DELAY_MS): void {
         if (disposed) return;
-        if (options.cancel !== false) cancelWork();
-        if (work) return;
+        cancelWork();
         if (timer !== undefined) return;
-        timer = view.setTimeout(scan, options.delay ?? 180);
+        timer = view.setTimeout(scan, delay);
+    }
+    function onViewportChange(): void {
+        // 已裁掉的离屏段落可能刚进入视口。让当前帧继续绘制；整轮结束后按最终视口补扫一次。
+        // 持续滚动时只让第一轮被作废，之后每轮照常提交，避免扫描一直重开、页面长时间没有新绘制。
+        if (work) viewportChanged = true;
+        else schedule();
     }
     function observe(root: Node): void {
         if (observers.has(root)) return;
@@ -131,7 +139,7 @@ export function installExpressionScanner<E extends ScanEntry>(document: Document
             // Range，不整体清屏——其余高亮保留到下一次 commit 原子替换，避免整页闪一下。
             for (const record of relevant) removeRangesForNode(paints.values(), record.target);
             // 译文插入/替换走 30ms 快通道；普通正文变更仍用 180ms，避免长页面被频繁重扫拖慢。
-            schedule({delay: relevant.some(isTranslationMutation) ? 30 : 180});
+            schedule(relevant.some(isTranslationMutation) ? TRANSLATION_SCAN_DELAY_MS : SCAN_DELAY_MS);
         });
         observer.observe(root, {childList: true, subtree: true, characterData: true, attributes: true,
             attributeFilter: ['hidden', 'aria-hidden', 'contenteditable', 'translate', 'class', 'style', 'inert']});
@@ -139,7 +147,7 @@ export function installExpressionScanner<E extends ScanEntry>(document: Document
     }
     function scan(): void {
         timer = undefined;
-        if (disposed || work) return;
+        if (disposed) return;
         work = scanReadingExpressionsWork<E>(document, entries, index, observe, options.scopeRoot, options.scanOptions);
         advance(generation);
     }
@@ -149,7 +157,23 @@ export function installExpressionScanner<E extends ScanEntry>(document: Document
         const started = view.performance.now();
         for (let steps = 0; steps < 16_384; steps += 1) {
             const step = work.next();
-            if (step.done) {work = undefined; commit(step.value); return;}
+            if (step.done) {
+                work = undefined;
+                const viewportMoved = viewportChanged;
+                viewportChanged = false;
+                // 第一轮只在完成时发现视口变过：丢弃这轮旧裁剪结果并按最终视口重扫一次，避免先提交
+                // 过期的空/部分结果。持续滚动时后续轮次不能再被丢弃，否则每轮都在提交前作废、新视口
+                // 永远等不到绘制；这里直接提交进展并立刻按最终视口再补一轮。
+                if (viewportMoved && !viewportRescan) {
+                    viewportRescan = true;
+                    schedule(VIEWPORT_RESCAN_DELAY_MS);
+                    return;
+                }
+                if (!viewportMoved) viewportRescan = false;
+                commit(step.value);
+                if (viewportMoved) schedule(VIEWPORT_RESCAN_DELAY_MS);
+                return;
+            }
             if ((steps & 63) === 63 && view.performance.now() - started >= 4) break;
         }
         frame = view.requestAnimationFrame(() => advance(owner));
@@ -245,15 +269,14 @@ export function installExpressionScanner<E extends ScanEntry>(document: Document
             (owned(target) || target.matches('textarea,input,select,pre,code,[contenteditable]:not([contenteditable="false"])'))) {
             return;
         }
-        schedule({cancel: false});
+        onViewportChange();
     }
-    const reload = (): void => schedule({cancel: true});
-    const resize = (): void => schedule({cancel: false});
-    document.addEventListener('click', click);
+    const reload = (): void => schedule();
+    if (callbacks.open) document.addEventListener('click', click);
     document.addEventListener('scroll', onScroll, {capture: true, passive: true});
     document.addEventListener('fluentread-route-change', reload);
     document.addEventListener('fluentread-open-shadow-root', reload, true);
-    view.addEventListener('resize', resize, {passive: true});
+    view.addEventListener('resize', onViewportChange, {passive: true});
     // 无条目时也观察正文，随后收藏变更通过 setEntries 更新同一实例。
     observe(primaryObserveRoot);
     return {
@@ -273,7 +296,7 @@ export function installExpressionScanner<E extends ScanEntry>(document: Document
             if (sameTerms) schedule();
             else { clear(); schedule(); }
         },
-        refresh: schedule,
+        refresh: reload,
         dispose() {
             if (disposed) return;
             disposed = true;
@@ -285,11 +308,11 @@ export function installExpressionScanner<E extends ScanEntry>(document: Document
             for (const style of styles.values()) style.remove();
             styles.clear();
             if (registry) for (const [name, paint] of paints) if (registry.get(name) === paint) registry.delete(name);
-            document.removeEventListener('click', click);
+            if (callbacks.open) document.removeEventListener('click', click);
             document.removeEventListener('scroll', onScroll, true);
             document.removeEventListener('fluentread-route-change', reload);
             document.removeEventListener('fluentread-open-shadow-root', reload, true);
-            view.removeEventListener('resize', resize);
+            view.removeEventListener('resize', onViewportChange);
             entries = []; indexedTerms = []; index = createExpressionIndex([]);
             clear();
         },

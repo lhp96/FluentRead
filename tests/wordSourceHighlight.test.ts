@@ -2,6 +2,8 @@
  * @file tests/wordSourceHighlight.test.ts
  * 文件职责：验证词源生词高亮内容特性：四状态过滤与样式、译文输出容器放行、闭合 Shadow 译文端口、静止门与重建。
  * 主要内容：样式构建的白名单回退；放行谓词只认双语容器与仅译文 Shadow 内容（spinner/retry 不放行）；
+ * 主遍历把实际抵达的开放 Shadow 根回传给 extraRoots，页面开放 Shadow 内的仅译文宿主据此补齐查找（不做二次全页扫描）；
+ * 额外根按宿主自身与其组合祖先判定加法边界：宿主自身的 hidden/aria-hidden/站点与用户排除照常生效（仅扩展自有的 translate=no/translation-owned 放行），祖先的基础排除与站点保护（含跨 Shadow 边界）整根放弃，放行容器豁免，dog/bird 等确切无命中有守卫；
  * 穿过真实扫描器断言高亮注册表：英文正文与扩展译文里启用状态的词被标色，关闭状态与扩展 UI 文字永不标色；
  * 未通过测试连接（verifiedHost 与配置地址不符）时不安装扫描器；缓存/状态经后台消息读取，广播与 storage 变化驱动重建；
  * 后台未就绪时按有界退避补装，且已排定定时器时新的失败不会重排（不无限延长退避窗口）；
@@ -242,6 +244,136 @@ describe('隔离扫描：放行与额外根的边界', () => {
         expect(step2.value.occurrences.map(occurrence => occurrence.entry.term)).toEqual(['apple', 'dog']);
     });
 
+    it('主遍历实际抵达的开放 Shadow 根回传给 extraRoots，被拦下的不回传', () => {
+        const harness = makeHarness('<p>apple</p><div id="reached"></div><div id="skipped" data-display="none"></div>', {cache: {}});
+        const reachedShadow = (harness.document.getElementById('reached') as unknown as HTMLElement).attachShadow({mode: 'open'});
+        reachedShadow.innerHTML = '<p>apple shadow</p>';
+        (harness.document.getElementById('skipped') as unknown as HTMLElement).attachShadow({mode: 'open'}).innerHTML = '<p>apple shadow</p>';
+        const seen: Array<readonly ShadowRoot[]> = [];
+        const entries = [{id: 'apple', term: 'apple'}];
+        const work = scanReadingExpressionsWork(harness.document as unknown as Document, entries, createExpressionIndex(entries),
+            undefined, undefined, {extraRoots: openRoots => {seen.push([...openRoots]); return [];}});
+        let step = work.next();
+        while (!step.done) step = work.next();
+        expect(seen).toEqual([[reachedShadow as unknown as ShadowRoot]]);
+        expect(step.value.roots).toEqual([harness.document, reachedShadow as unknown as ShadowRoot]);
+    });
+
+    it('额外根按宿主组合祖先判定加法边界：基础排除与站点保护整根放弃，放行容器豁免、跨 Shadow 边界同判', () => {
+        const harness = makeHarness([
+            '<div id="plain"><div id="hostPlain"></div></div>',
+            '<div id="hiddenWrap" hidden><div id="hostHidden"></div></div>',
+            '<div id="siteProtected"><div id="hostSite"></div><div id="widget"><div id="hostShadow"></div></div></div>',
+            '<span class="fluent-read-bilingual-content" data-fr-translation-owned="true"><span id="hostBilingual"></span></span>',
+        ].join(''), {cache: {}});
+        const doc = harness.document;
+        const hostPlain = doc.getElementById('hostPlain') as unknown as HTMLElement;
+        const hostHidden = doc.getElementById('hostHidden') as unknown as HTMLElement;
+        const hostSite = doc.getElementById('hostSite') as unknown as HTMLElement;
+        const hostShadow = doc.getElementById('hostShadow') as unknown as HTMLElement;
+        const hostBilingual = doc.getElementById('hostBilingual') as unknown as HTMLElement;
+        // #widget 的开放 Shadow 在被站点保护的 #siteProtected 内：主遍历不会发现它，宿主祖先判定须跨边界到光 DOM。
+        const widgetShadow = (doc.getElementById('widget') as unknown as HTMLElement).attachShadow({mode: 'open'});
+        widgetShadow.append(hostShadow);
+        const attachClosed = (host: HTMLElement): ShadowRoot => {
+            const shadow = host.attachShadow({mode: 'closed'}) as unknown as ShadowRoot;
+            shadow.append(doc.createTextNode('apple'));
+            return shadow;
+        };
+        const closed = [attachClosed(hostPlain), attachClosed(hostHidden), attachClosed(hostSite), attachClosed(hostShadow), attachClosed(hostBilingual)];
+        const entries = [{id: 'apple', term: 'apple'}];
+        const work = scanReadingExpressionsWork(doc as unknown as Document, entries, createExpressionIndex(entries),
+            undefined, undefined, {
+                allowElement: isWordSourceTranslationOutput,
+                shouldSkipElement: element => element.id === 'siteProtected',
+                extraRoots: () => closed,
+            });
+        let step = work.next();
+        while (!step.done) step = work.next();
+        // 仅干净位置与被放行双语容器内的根保留：hidden、站点保护（含跨 Shadow 边界的光 DOM 祖先）都整根放弃。
+        expect(step.value.occurrences.map(occurrence => occurrence.entry.term)).toEqual(['apple', 'apple']);
+        expect(step.value.occurrences.map(occurrence => occurrence.root)).toEqual([closed[0], closed[4]]);
+    });
+
+    it('未注入放行谓词时，基础排除的祖先同样拦下额外根', () => {
+        const harness = makeHarness('<div hidden><div id="hostHiddenPlain"></div></div><div id="hostCleanPlain"></div>', {cache: {}});
+        const attachClosed = (id: string): ShadowRoot => {
+            const host = harness.document.getElementById(id) as unknown as HTMLElement;
+            const shadow = host.attachShadow({mode: 'closed'}) as unknown as ShadowRoot;
+            shadow.append(harness.document.createTextNode('apple'));
+            return shadow;
+        };
+        const closedHidden = attachClosed('hostHiddenPlain');
+        const closedClean = attachClosed('hostCleanPlain');
+        const entries = [{id: 'apple', term: 'apple'}];
+        const work = scanReadingExpressionsWork(harness.document as unknown as Document, entries, createExpressionIndex(entries),
+            undefined, undefined, {extraRoots: () => [closedHidden, closedClean]});
+        let step = work.next();
+        while (!step.done) step = work.next();
+        // 只有干净位置的根被收集：[hidden] 祖先在无 allowElement 豁免时整根放弃。
+        expect(step.value.occurrences.map(occurrence => occurrence.root)).toEqual([closedClean]);
+    });
+
+    it('无宿主字段的额外根保持原行为：不做祖先判定，空收集不抛错', () => {
+        const harness = makeHarness('<p>apple</p><div id="bare"></div>', {cache: {}});
+        const root = (harness.document.getElementById('bare') as unknown as HTMLElement).attachShadow({mode: 'closed'}) as unknown as ShadowRoot;
+        Object.defineProperty(root, 'host', {value: undefined});
+        const entries = [{id: 'apple', term: 'apple'}];
+        const work = scanReadingExpressionsWork(harness.document as unknown as Document, entries, createExpressionIndex(entries),
+            undefined, undefined, {extraRoots: () => [root]});
+        let step = work.next();
+        while (!step.done) step = work.next();
+        expect(step.value.occurrences.map(occurrence => occurrence.entry.term)).toEqual(['apple']);
+        expect(step.value.roots).toEqual([harness.document, root]);
+    });
+
+    it('宿主自身的排除条件仍生效：基础排除与站点/用户规则整根放弃，扩展自有标记放行', () => {
+        const harness = makeHarness('<div id="plainHost"></div>', {cache: {}});
+        const doc = harness.document as unknown as Document;
+        const makeRoot = (host: Element): ShadowRoot => {
+            const shadow = host.attachShadow({mode: 'closed'}) as unknown as ShadowRoot;
+            const content = doc.createElement('span');
+            content.className = 'fluent-read-single-content';
+            content.setAttribute('data-fr-translation-owned', 'true');
+            content.textContent = 'apple';
+            shadow.append(content);
+            return shadow;
+        };
+        const makeHost = (attributes: Record<string, string>, className = ''): HTMLElement => {
+            const host = doc.createElement('span');
+            host.className = `fluent-read-single-slot ${className}`.trim();
+            // 真实渲染器给仅译文宿主加的两个自有标记；宿主自身的保护条件另行追加。
+            host.setAttribute('data-fr-translation-owned', 'true');
+            host.setAttribute('translate', 'no');
+            for (const [name, value] of Object.entries(attributes)) host.setAttribute(name, value);
+            doc.body.append(host);
+            return host;
+        };
+        const plain = makeHost({});
+        const hidden = makeHost({hidden: ''});
+        const aria = makeHost({'aria-hidden': 'true'});
+        const user = makeHost({}, 'no-translate');
+        const site = makeHost({'data-site-protected': 'true'});
+        const roots = [plain, hidden, aria, user, site].map(makeRoot);
+        const core = new TranslationCandidateCore({
+            url: new URL('https://example.com/page'),
+            adapters: compileSiteRulePack(builtinSiteRulePack),
+            excludedSelectors: ['.no-translate'],
+        });
+        const entries = [{id: 'apple', term: 'apple'}];
+        const work = scanReadingExpressionsWork(doc, entries, createExpressionIndex(entries), undefined, undefined, {
+            allowElement: isWordSourceTranslationOutput,
+            shouldSkipElement: element => core.shouldStayOriginal(element) || element.hasAttribute('data-site-protected'),
+            extraRoots: () => roots,
+        });
+        let step = work.next();
+        while (!step.done) step = work.next();
+        // 宿主自身：hidden / aria-hidden 基础排除，.no-translate 用户选择器，站点规则都整根放弃；
+        // 只带扩展自有标记的干净宿主照常收集（translate=no / translation-owned 不构成排除）。
+        expect(step.value.occurrences.map(occurrence => occurrence.root)).toEqual([roots[0]]);
+        expect(step.value.occurrences.map(occurrence => occurrence.entry.term)).toEqual(['apple']);
+    });
+
     it('无 CSS Custom Highlight 的环境仍完成扫描但不注入样式', async () => {
         const harness = makeHarness('<p>apple</p>', {cache: {apple: 1}});
         const entries: Array<{id: string; term: string; state: number}> = [{id: 'apple', term: 'apple', state: 1}];
@@ -278,6 +410,25 @@ describe('闭合 Shadow 译文端口', () => {
         registerVisibleTranslationRoot(slotHost, fakeShadow);
         expect(wordSourceExtraRoots(document, port)).toEqual([fakeShadow]);
         expect(wordSourceExtraRoots(document, port)).not.toContain(plain);
+    });
+
+    it('仅译文宿主藏在页面开放 Shadow 内时按回传的开放根补齐；无宿主的开放根不产生额外根', () => {
+        const frames = new Map<number, FrameRequestCallback>();
+        const {document} = createDom('<div id="widget"></div><div id="bare"></div>', frames);
+        const widgetShadow = document.getElementById('widget')!.attachShadow({mode: 'open'});
+        const bareShadow = document.getElementById('bare')!.attachShadow({mode: 'open'});
+        const slotHost = document.createElement('span');
+        slotHost.className = 'fluent-read-single-slot';
+        slotHost.setAttribute('data-fr-translation-owned', 'true');
+        widgetShadow.append(slotHost);
+        const fakeShadow = {nodeType: 11, isConnected: true} as unknown as ShadowRoot;
+        registerVisibleTranslationRoot(slotHost, fakeShadow);
+        const port = (host: Element) => readVisibleTranslationRoot(host);
+        // 文档直查看不见开放 Shadow 内的宿主；主遍历回传的开放根里能定位并经端口换根。
+        expect(wordSourceExtraRoots(document, port)).toEqual([]);
+        expect(wordSourceExtraRoots(document, port, [widgetShadow])).toEqual([fakeShadow]);
+        expect(wordSourceExtraRoots(document, port, [bareShadow])).toEqual([]);
+        expect(wordSourceExtraRoots(document, port, [bareShadow, widgetShadow])).toEqual([fakeShadow]);
     });
 });
 
@@ -329,7 +480,10 @@ describe('高亮特性挂载', () => {
         await settle(harness);
         const highlights = (harness.window.CSS as {highlights: Map<string, Set<{toString(): string}>>}).highlights;
         expect([...highlights.get('fluentread-wordsource-state-fuzzy') ?? []].map(range => range.toString())).toEqual(['apple']);
+        // dog（B 站评论规则）与 bird（用户排除 .no-translate）都是 no 状态：确切无任何命中。
+        expect(highlights.has('fluentread-wordsource-state-no')).toBe(false);
         expect(harness.document.body.textContent).toContain('dog');
+        expect(harness.document.body.textContent).toContain('bird');
     });
 
     it('仅译文模式的闭合 Shadow 内容经端口被扫描', async () => {
@@ -347,6 +501,150 @@ describe('高亮特性挂载', () => {
         const fuzzy = [...(harness.window.CSS as {highlights: Map<string, Set<{toString(): string}>>}).highlights.get('fluentread-wordsource-state-fuzzy') ?? []];
         expect(fuzzy.map(range => range.toString())).toContain('apple');
         expect(harness.document.body.textContent).toContain('dog');
+    });
+
+    it('仅译文宿主在页面开放 Shadow 内时译文仍被扫描：宿主原文不扫、dog 确切无命中', async () => {
+        const harness = makeHarness('<p id="en">apple</p><div id="widget"></div>', {cache: {apple: 1, dog: 2}});
+        const widgetShadow = (harness.document.getElementById('widget') as unknown as HTMLElement).attachShadow({mode: 'open'});
+        const slotHost = harness.document.createElement('span');
+        slotHost.classList.add('fluent-read-single-slot');
+        slotHost.setAttribute('data-fr-translation-owned', 'true');
+        slotHost.textContent = 'dog';
+        widgetShadow.append(slotHost);
+        const translationShadow = slotHost.attachShadow({mode: 'closed'});
+        const content = harness.document.createElement('span');
+        content.classList.add('fluent-read-single-content');
+        content.setAttribute('data-fr-translation-owned', 'true');
+        content.textContent = 'apple';
+        translationShadow.appendChild(content);
+        registerVisibleTranslationRoot(slotHost, translationShadow);
+        mounted(harness);
+        await settle(harness);
+        const highlights = (harness.window.CSS as {highlights: Map<string, Set<{toString(): string}>>}).highlights;
+        // 正文与开放 Shadow 内仅译文槽的 apple 各命中一次；宿主 light 原文 dog 不扫，no 状态确无命中。
+        expect([...highlights.get('fluentread-wordsource-state-fuzzy') ?? []].map(range => range.toString())).toEqual(['apple', 'apple']);
+        expect(highlights.has('fluentread-wordsource-state-no')).toBe(false);
+        expect(slotHost.textContent).toBe('dog');
+    });
+
+    it('祖先被站点规则保护的仅译文宿主不高亮：dog 确切无命中，干净区域的宿主照常', async () => {
+        const harness = makeHarness([
+            '<main><p id="prose">apple</p>',
+            '<div id="commentapp"><span id="protectedHost" class="fluent-read-single-slot" data-fr-translation-owned="true"></span></div>',
+            '<p id="clean"><span id="cleanHost" class="fluent-read-single-slot" data-fr-translation-owned="true"></span></p></main>',
+        ].join(''), {cache: {apple: 1, dog: 2, bird: 2}});
+        const attach = (id: string, text: string): void => {
+            const host = harness.document.getElementById(id) as unknown as HTMLElement;
+            const shadow = host.attachShadow({mode: 'closed'});
+            const content = harness.document.createElement('span');
+            content.classList.add('fluent-read-single-content');
+            content.setAttribute('data-fr-translation-owned', 'true');
+            content.textContent = text;
+            shadow.appendChild(content);
+            registerVisibleTranslationRoot(host, shadow);
+        };
+        attach('protectedHost', 'dog');
+        attach('cleanHost', 'bird');
+        const core = new TranslationCandidateCore({
+            url: new URL('https://www.bilibili.com/video/example'),
+            adapters: compileSiteRulePack(builtinSiteRulePack),
+            excludedSelectors: ['.no-translate'],
+        });
+        mounted(harness, element => core.shouldStayOriginal(element));
+        await settle(harness);
+        const highlights = (harness.window.CSS as {highlights: Map<string, Set<{toString(): string}>>}).highlights;
+        expect([...highlights.get('fluentread-wordsource-state-fuzzy') ?? []].map(range => range.toString())).toEqual(['apple']);
+        // dog 只存在于被保护祖先的仅译文槽里：整根放弃；no 状态只有干净宿主的 bird。
+        expect([...highlights.get('fluentread-wordsource-state-no') ?? []].map(range => range.toString())).toEqual(['bird']);
+        expect(harness.document.body.textContent).toContain('apple');
+    });
+
+    it('宿主自身受保护的仅译文槽不高亮：aria-hidden 与用户排除选择器在宿主上生效，扩展自有标记放行', async () => {
+        const harness = makeHarness('<p id="prose">apple</p><div id="widget"></div>', {cache: {apple: 1, dog: 2, bear: 2, cat: 2}});
+        const widgetShadow = (harness.document.getElementById('widget') as unknown as HTMLElement).attachShadow({mode: 'open'});
+        const attach = (text: string, attributes: Record<string, string> = {}, className = ''): void => {
+            const host = harness.document.createElement('span');
+            host.className = `fluent-read-single-slot ${className}`.trim();
+            // 真实渲染器给仅译文宿主加的两个自有标记；宿主自身的保护条件另行追加。
+            host.setAttribute('data-fr-translation-owned', 'true');
+            host.setAttribute('translate', 'no');
+            for (const [name, value] of Object.entries(attributes)) host.setAttribute(name, value);
+            widgetShadow.append(host);
+            const shadow = host.attachShadow({mode: 'closed'});
+            const content = harness.document.createElement('span');
+            content.classList.add('fluent-read-single-content');
+            content.setAttribute('data-fr-translation-owned', 'true');
+            content.textContent = text;
+            shadow.appendChild(content);
+            registerVisibleTranslationRoot(host, shadow);
+        };
+        attach('dog', {'aria-hidden': 'true'});
+        attach('bear', {}, 'no-translate');
+        attach('cat');
+        const core = new TranslationCandidateCore({
+            url: new URL('https://example.com/page'),
+            adapters: compileSiteRulePack(builtinSiteRulePack),
+            excludedSelectors: ['.no-translate'],
+        });
+        mounted(harness, element => core.shouldStayOriginal(element));
+        await settle(harness);
+        const highlights = (harness.window.CSS as {highlights: Map<string, Set<{toString(): string}>>}).highlights;
+        expect([...highlights.get('fluentread-wordsource-state-fuzzy') ?? []].map(range => range.toString())).toEqual(['apple']);
+        // dog 的 aria-hidden 与 bear 的 .no-translate 都挂在宿主自身：整根放弃；干净宿主 cat 照常（自有标记被放行）。
+        expect([...highlights.get('fluentread-wordsource-state-no') ?? []].map(range => range.toString())).toEqual(['cat']);
+    });
+
+    it('槽位投影按组合祖先判定：保护区包裹槽整根放弃，干净槽对照可达，未分配宿主不可达', async () => {
+        const harness = makeHarness([
+            '<p id="prose">apple</p>',
+            '<page-host id="pageHost">',
+            '<span id="dogHost" class="fluent-read-single-slot" data-fr-translation-owned="true"></span>',
+            '<span id="birdHost" class="fluent-read-single-slot" data-fr-translation-owned="true"></span>',
+            '<span id="bearHost" class="fluent-read-single-slot" data-fr-translation-owned="true"></span>',
+            '<span id="catHost" class="fluent-read-single-slot" data-fr-translation-owned="true"></span>',
+            '<span id="ghostHost" class="fluent-read-single-slot" data-fr-translation-owned="true"></span>',
+            '</page-host>',
+        ].join(''), {cache: {apple: 1, dog: 2, bird: 2, bear: 2, cat: 2, ghost: 2}});
+        const pageShadow = (harness.document.getElementById('pageHost') as unknown as HTMLElement).attachShadow({mode: 'open'});
+        pageShadow.innerHTML = [
+            '<a id="anchorWrap"><slot id="slotA"></slot></a>',
+            '<div class="no-translate" id="siteWrap"><slot id="slotB"></slot></div>',
+            '<div id="ariaWrap" aria-hidden="true"><slot id="slotC"></slot></div>',
+            '<div id="cleanWrap"><slot id="slotD"></slot></div>',
+        ].join('');
+        const host = (id: string) => harness.document.getElementById(id) as unknown as HTMLElement;
+        // linkedom 未实现原生槽位分配：沿用本套件 assignedNodes 桩的同一方式补 assignedSlot；
+        // ghostHost 刻意不分配进任何槽。
+        Object.defineProperty(host('dogHost'), 'assignedSlot', {value: pageShadow.querySelector('#slotA')});
+        Object.defineProperty(host('birdHost'), 'assignedSlot', {value: pageShadow.querySelector('#slotB')});
+        Object.defineProperty(host('bearHost'), 'assignedSlot', {value: pageShadow.querySelector('#slotC')});
+        Object.defineProperty(host('catHost'), 'assignedSlot', {value: pageShadow.querySelector('#slotD')});
+        const attach = (id: string, text: string): void => {
+            const shadow = host(id).attachShadow({mode: 'closed'});
+            const content = harness.document.createElement('span');
+            content.classList.add('fluent-read-single-content');
+            content.setAttribute('data-fr-translation-owned', 'true');
+            content.textContent = text;
+            shadow.appendChild(content);
+            registerVisibleTranslationRoot(host(id), shadow);
+        };
+        attach('dogHost', 'dog');
+        attach('birdHost', 'bird');
+        attach('bearHost', 'bear');
+        attach('catHost', 'cat');
+        attach('ghostHost', 'ghost');
+        const core = new TranslationCandidateCore({
+            url: new URL('https://example.com/page'),
+            adapters: compileSiteRulePack(builtinSiteRulePack),
+            excludedSelectors: ['.no-translate'],
+        });
+        mounted(harness, element => core.shouldStayOriginal(element));
+        await settle(harness);
+        const highlights = (harness.window.CSS as {highlights: Map<string, Set<{toString(): string}>>}).highlights;
+        expect([...highlights.get('fluentread-wordsource-state-fuzzy') ?? []].map(range => range.toString())).toEqual(['apple']);
+        // 被保护包裹的槽（a / .no-translate / [aria-hidden]）与未分配宿主的译文确无命中；干净槽的 cat 照常。
+        expect([...highlights.get('fluentread-wordsource-state-no') ?? []].map(range => range.toString())).toEqual(['cat']);
+        expect(highlightNames(harness.window)).not.toContain('fluentread-wordsource-state-mastered');
     });
 
     it('缓存 storage 变化驱动重建；样式随颜色配置更新', async () => {

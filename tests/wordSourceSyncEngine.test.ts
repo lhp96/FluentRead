@@ -2,7 +2,12 @@
  * @file tests/wordSourceSyncEngine.test.ts
  * 文件职责：验证词源同步引擎的响应校验、自动阈值判断与三类来源（自动/手动/测试）的拒绝、成功与失败语义。
  * 主要内容：整体拒绝式响应校验（形状/枚举/键名/数量上限/去重）、20h 阈值与空缓存补拉、30 分钟手动间隔、
- * 测试连接豁免间隔与冷却、两层单飞、429 冷却（Retry-After）与 401 不触发冷却、失败保留旧缓存、日志环形上限。
+ * 测试连接豁免间隔与冷却、两层单飞、429 冷却（Retry-After）与 401 不触发冷却、失败保留旧缓存、日志环形上限；
+ * 在途切换地址/令牌/总开关后旧配置的迟到成功与失败不覆盖缓存、验证或 401 状态（含切回原配置），
+ * 加锁/结算/解锁串行化：结算读取被挂起期间的切换仍能在落盘前复核，A→B→A 并发结算不残留旧锁，
+ * 单飞资格只保留到状态结算完成：日志/写日志/广播被挂起时切回原配置，第三次调用仍真实发请求并处理 401；
+ * 失败状态或快照写入短暂失败后按 runId 补解锁、立即重试不被旧锁拦截，日志读写失败不影响成功结论、广播与解锁，
+ * 告警只记录错误类型（错误消息里的令牌与地址不外泄）。
  * 模块边界：只验证注入端口的确定性契约，不触碰浏览器 API 或真实网络。
  */
 import {describe, expect, it, vi} from 'vitest';
@@ -449,6 +454,9 @@ describe('同步引擎三类来源', () => {
         const state = parseWordSourceStateRecord(h.state.value);
         expect(state.verifiedHost).toBe(ORIGIN);
         expect(state.tokenFingerprint).toBe(fingerprintToken(TOKEN));
+        // 快照没写成时锁也被补释放：不能把下一次重试挡在 3 分钟窗口外。
+        expect(state.lastRequestStartedAt).toBe(0);
+        expect(state.lastRequestHost).toBeUndefined();
     });
 
     it('成功响应把词表与验证状态作为同一份快照一次写入', async () => {
@@ -558,6 +566,612 @@ describe('同步引擎三类来源', () => {
     });
 });
 
+describe('在途请求的配置身份与锁', () => {
+    const storedRunId = (h: Harness): string => parseWordSourceStateRecord(h.state.value).lastRequestRunId;
+
+    it('在途换令牌：旧请求的迟到成功不落盘，只释放自己的锁，新令牌可立即发起', async () => {
+        let token = TOKEN;
+        const h = makeHarness({token: async () => token});
+        h.state.value = verified();
+        let release!: (response: Response) => void;
+        h.fetch.mockImplementation(async () => new Promise<Response>(resolve => {release = resolve;}));
+        const engine = createWordSourceSync(h.ports);
+        const pending = engine.runSync('test');
+        await vi.waitFor(() => {expect(storedRunId(h)).toBe('run-0');});
+        token = 'tok-rotated';
+        release(jsonResponse(grouped({apple: 1})));
+        await expect(pending).resolves.toEqual({kind: 'skipped', reason: 'host-unverified'});
+        // 旧配置的缓存、验证与日志一律不落盘。
+        expect(h.cache.value).toBeUndefined();
+        expect(h.log.value).toBeUndefined();
+        expect(h.broadcast).not.toHaveBeenCalled();
+        const state = parseWordSourceStateRecord(h.state.value);
+        expect(state).toMatchObject({
+            verifiedHost: ORIGIN, tokenFingerprint: fingerprintToken(TOKEN), lastRequestStartedAt: 0, lastRequestRunId: '',
+        });
+        expect(state.lastRequestHost).toBeUndefined();
+        expect(state.lastRequestTokenFingerprint).toBeUndefined();
+        // 锁已按 runId 释放：新令牌不必等 3 分钟窗口。
+        h.fetch.mockImplementation(async () => jsonResponse(grouped({pear: 2})));
+        await expect(engine.runSync('test')).resolves.toEqual({kind: 'ok', wordCount: 1});
+        expect(parseWordSourceStateRecord(h.state.value).tokenFingerprint).toBe(fingerprintToken('tok-rotated'));
+    });
+
+    it('在途改地址：旧请求的 401 不写 auth 状态与冷却，切回原地址后仍能同步', async () => {
+        let apiUrl = ORIGIN;
+        const h = makeHarness({settings: async () => ({enabled: true, apiUrl})});
+        h.state.value = verified();
+        let release!: (response: Response) => void;
+        h.fetch.mockImplementation(async () => new Promise<Response>(resolve => {release = resolve;}));
+        const engine = createWordSourceSync(h.ports);
+        const pending = engine.runSync('manual');
+        await vi.waitFor(() => {expect(storedRunId(h)).toBe('run-0');});
+        apiUrl = 'https://other.example.com';
+        release(jsonResponse('denied', 401));
+        await expect(pending).resolves.toEqual({kind: 'skipped', reason: 'host-unverified'});
+        const state = parseWordSourceStateRecord(h.state.value);
+        expect(state.lastErrorCode).toBeUndefined();
+        expect(state.lastErrorStatus).toBeUndefined();
+        expect(state.cooldownUntil).toBeUndefined();
+        expect(h.log.value).toBeUndefined();
+        expect(state.lastRequestStartedAt).toBe(0);
+        // 切回原地址：原有验证仍然有效，旧锁不挡新请求。
+        apiUrl = ORIGIN;
+        h.fetch.mockImplementation(async () => jsonResponse(grouped({apple: 1})));
+        await expect(engine.runSync('manual')).resolves.toEqual({kind: 'ok', wordCount: 1});
+    });
+
+    it('在途关闭总开关：迟到成功不写缓存、不广播、不残留锁，手动路径提示已停用', async () => {
+        let enabled = true;
+        const h = makeHarness({settings: async () => ({enabled, apiUrl: ORIGIN})});
+        h.state.value = verified();
+        let release!: (response: Response) => void;
+        h.fetch.mockImplementation(async () => new Promise<Response>(resolve => {release = resolve;}));
+        const engine = createWordSourceSync(h.ports);
+        const pending = engine.runSync('manual');
+        await vi.waitFor(() => {expect(storedRunId(h)).toBe('run-0');});
+        enabled = false;
+        release(jsonResponse(grouped({apple: 1})));
+        await expect(pending).resolves.toEqual({kind: 'skipped', reason: 'disabled'});
+        expect(h.cache.value).toBeUndefined();
+        expect(h.broadcast).not.toHaveBeenCalled();
+        expect(parseWordSourceStateRecord(h.state.value).lastRequestStartedAt).toBe(0);
+    });
+
+    it('测试连接在途关闭总开关：结果作废，但仍按主机未验证提示（测试连接不受总开关限制）', async () => {
+        let enabled = true;
+        const h = makeHarness({settings: async () => ({enabled, apiUrl: ORIGIN})});
+        h.state.value = verified();
+        let release!: (response: Response) => void;
+        h.fetch.mockImplementation(async () => new Promise<Response>(resolve => {release = resolve;}));
+        const engine = createWordSourceSync(h.ports);
+        const pending = engine.runSync('test');
+        await vi.waitFor(() => {expect(storedRunId(h)).toBe('run-0');});
+        enabled = false;
+        release(jsonResponse(grouped({apple: 1})));
+        await expect(pending).resolves.toEqual({kind: 'skipped', reason: 'host-unverified'});
+        expect(h.cache.value).toBeUndefined();
+    });
+
+    it('在途清空地址或令牌：旧请求按未配置丢弃，不写缓存与状态', async () => {
+        for (const mode of ['url', 'token'] as const) {
+            let apiUrl = ORIGIN;
+            let token = TOKEN;
+            const h = makeHarness({settings: async () => ({enabled: true, apiUrl}), token: async () => token});
+            h.state.value = verified();
+            let release!: (response: Response) => void;
+            h.fetch.mockImplementation(async () => new Promise<Response>(resolve => {release = resolve;}));
+            const engine = createWordSourceSync(h.ports);
+            const pending = engine.runSync('test');
+            await vi.waitFor(() => {expect(storedRunId(h)).toBe('run-0');});
+            if (mode === 'url') apiUrl = ''; else token = '';
+            release(jsonResponse(grouped({apple: 1})));
+            await expect(pending).resolves.toEqual({kind: 'skipped', reason: 'unconfigured'});
+            expect(h.cache.value).toBeUndefined();
+            expect(parseWordSourceStateRecord(h.state.value).lastRequestStartedAt).toBe(0);
+        }
+    });
+
+    it('在途来回切换后回到原配置：只落盘属于当前配置的响应，另一份迟到结论被丢弃', async () => {
+        let token = TOKEN;
+        const h = makeHarness({token: async () => token});
+        h.state.value = verified();
+        const releases: Array<(response: Response) => void> = [];
+        h.fetch.mockImplementation(async () => new Promise<Response>(resolve => {releases.push(resolve);}));
+        const engine = createWordSourceSync(h.ports);
+        const first = engine.runSync('test');
+        await vi.waitFor(() => {expect(releases).toHaveLength(1);});
+        token = 'tok-b';
+        const second = engine.runSync('test');
+        await vi.waitFor(() => {expect(releases).toHaveLength(2);});
+        // 切回原配置：第一份请求重新成为当前身份。
+        token = TOKEN;
+        // B 的迟到 401 先结算：丢弃，不写 auth，也不把 A 的成功挡在锁外。
+        releases[1](jsonResponse('denied', 401));
+        await expect(second).resolves.toEqual({kind: 'skipped', reason: 'host-unverified'});
+        expect(parseWordSourceStateRecord(h.state.value).lastErrorCode).toBeUndefined();
+        releases[0](jsonResponse(grouped({apple: 1})));
+        await expect(first).resolves.toEqual({kind: 'ok', wordCount: 1});
+        const state = parseWordSourceStateRecord(h.state.value);
+        expect(state).toMatchObject({
+            tokenFingerprint: fingerprintToken(TOKEN), lastErrorCode: undefined, lastRequestStartedAt: 0, lastRequestRunId: '',
+        });
+        expect(state.lastRequestHost).toBeUndefined();
+        expect(h.cache.value).toMatchObject({fetchedAt: BASE_TIME, words: {apple: 1}});
+    });
+
+    it('在途换令牌后新配置可立即发起：旧请求丢弃时不清掉新请求的锁', async () => {
+        let token = TOKEN;
+        const h = makeHarness({token: async () => token});
+        h.state.value = verified();
+        const releases: Array<(response: Response) => void> = [];
+        h.fetch.mockImplementation(async () => new Promise<Response>(resolve => {releases.push(resolve);}));
+        const engine = createWordSourceSync(h.ports);
+        const first = engine.runSync('test');
+        await vi.waitFor(() => {expect(releases).toHaveLength(1);});
+        // 换令牌后立即测试：旧配置的落盘锁不挡新配置。
+        token = 'tok-b';
+        const second = engine.runSync('test');
+        await vi.waitFor(() => {expect(releases).toHaveLength(2);});
+        // 先结算旧配置的 429：丢弃，不把冷却或错误写到新配置，也不清掉新请求的锁。
+        releases[0](jsonResponse('slow down', 429, {'Retry-After': '7200'}));
+        await expect(first).resolves.toEqual({kind: 'skipped', reason: 'host-unverified'});
+        expect(storedRunId(h)).toBe('run-1');
+        expect(parseWordSourceStateRecord(h.state.value)).toMatchObject({lastErrorCode: undefined, cooldownUntil: undefined});
+        releases[1](jsonResponse(grouped({pear: 2})));
+        await expect(second).resolves.toEqual({kind: 'ok', wordCount: 1});
+        const state = parseWordSourceStateRecord(h.state.value);
+        expect(state).toMatchObject({tokenFingerprint: fingerprintToken('tok-b'), lastRequestStartedAt: 0, lastRequestRunId: ''});
+        expect(state.lastRequestHost).toBeUndefined();
+        expect(h.cache.value).toMatchObject({words: {pear: 2}});
+    });
+
+    it('结算前盘上锁已被另一条请求接管：保留它的锁，只写自己的成功快照', async () => {
+        const h = makeHarness();
+        h.state.value = verified();
+        let release!: (response: Response) => void;
+        h.fetch.mockImplementation(async () => new Promise<Response>(resolve => {release = resolve;}));
+        const engine = createWordSourceSync(h.ports);
+        const pending = engine.runSync('test');
+        await vi.waitFor(() => {expect(storedRunId(h)).toBe('run-0');});
+        h.state.value = {...parseWordSourceStateRecord(h.state.value),
+            lastRequestStartedAt: BASE_TIME - 1, lastRequestRunId: 'run-other'};
+        release(jsonResponse(grouped({apple: 1})));
+        await expect(pending).resolves.toEqual({kind: 'ok', wordCount: 1});
+        const state = parseWordSourceStateRecord(h.state.value);
+        // 别的请求的锁不能被本请求顺手清掉。
+        expect(state).toMatchObject({lastRequestStartedAt: BASE_TIME - 1, lastRequestRunId: 'run-other', verifiedHost: ORIGIN});
+        expect(h.cache.value).toMatchObject({words: {apple: 1}});
+    });
+
+    it('结算时状态读取失败：不写结果、不广播，也不拿过期快照覆盖状态', async () => {
+        const warn = vi.fn((_message: string) => undefined);
+        const h = makeHarness({warn});
+        h.state.value = verified();
+        h.fetch.mockImplementation(async () => jsonResponse(grouped({apple: 1})));
+        let reads = 0;
+        h.ports.readState = async () => {
+            reads += 1;
+            if (reads > 2) throw new Error('storage read failed');
+            return h.state.value;
+        };
+        await expect(createWordSourceSync(h.ports).runSync('test')).resolves.toEqual({kind: 'failed', errorCode: 'network'});
+        expect(h.cache.value).toBeUndefined();
+        expect(h.broadcast).not.toHaveBeenCalled();
+        expect(h.log.value).toBeUndefined();
+        // 读不到最新状态就不落盘：盘上保留本次请求的锁，绝不用过期快照把别人的新状态覆盖回去。
+        expect(parseWordSourceStateRecord(h.state.value)).toMatchObject({lastRequestRunId: 'run-0', verifiedHost: ORIGIN});
+        expect(warn).toHaveBeenCalled();
+    });
+
+    it('结算读取状态被挂起期间换令牌：恢复后先复核身份，旧成功不落盘、新令牌验证完整', async () => {
+        let token = TOKEN;
+        const h = makeHarness({token: async () => token});
+        h.state.value = verified();
+        let call = 0;
+        h.fetch.mockImplementation(async () => {
+            call += 1;
+            return call === 1 ? jsonResponse(grouped({apple: 1})) : jsonResponse(grouped({pear: 2}));
+        });
+        let reads = 0;
+        let blocked = false;
+        let releaseRead!: () => void;
+        const gate = new Promise<void>(resolve => {releaseRead = resolve;});
+        const innerRead = h.ports.readState;
+        h.ports.readState = async () => {
+            reads += 1;
+            if (reads === 3) {
+                blocked = true;
+                await gate;
+            }
+            return innerRead();
+        };
+        const engine = createWordSourceSync(h.ports);
+        const a = engine.runSync('test');
+        await vi.waitFor(() => {expect(blocked).toBe(true);});
+        // 结算状态读到一半换令牌：B 的结算排在 A 后面。
+        token = 'tok-b';
+        const b = engine.runSync('test');
+        releaseRead();
+        await expect(a).resolves.toEqual({kind: 'skipped', reason: 'host-unverified'});
+        await expect(b).resolves.toEqual({kind: 'ok', wordCount: 1});
+        const state = parseWordSourceStateRecord(h.state.value);
+        expect(state).toMatchObject({verifiedHost: ORIGIN, tokenFingerprint: fingerprintToken('tok-b'), lastRequestStartedAt: 0});
+        expect(h.cache.value).toMatchObject({words: {pear: 2}});
+    });
+
+    it('结算读取状态期间关闭总开关：旧成功作废，不写缓存也不广播，锁被释放', async () => {
+        let enabled = true;
+        const h = makeHarness({settings: async () => ({enabled, apiUrl: ORIGIN})});
+        h.state.value = verified();
+        h.fetch.mockImplementation(async () => jsonResponse(grouped({apple: 1})));
+        let reads = 0;
+        let blocked = false;
+        let releaseRead!: () => void;
+        const gate = new Promise<void>(resolve => {releaseRead = resolve;});
+        const innerRead = h.ports.readState;
+        h.ports.readState = async () => {
+            reads += 1;
+            if (reads === 3) {
+                blocked = true;
+                await gate;
+            }
+            return innerRead();
+        };
+        const engine = createWordSourceSync(h.ports);
+        const pending = engine.runSync('manual');
+        await vi.waitFor(() => {expect(blocked).toBe(true);});
+        enabled = false;
+        releaseRead();
+        await expect(pending).resolves.toEqual({kind: 'skipped', reason: 'disabled'});
+        expect(h.cache.value).toBeUndefined();
+        expect(h.broadcast).not.toHaveBeenCalled();
+        expect(h.log.value).toBeUndefined();
+        expect(parseWordSourceStateRecord(h.state.value).lastRequestStartedAt).toBe(0);
+    });
+
+    it('A → B → A 两个成功同时结算：A 的写入不复活 B 的锁', async () => {
+        let token = TOKEN;
+        const h = makeHarness({token: async () => token});
+        h.state.value = verified();
+        const releases: Array<() => void> = [];
+        h.fetch.mockImplementation(async () => new Promise<Response>(resolve => {
+            releases.push(() => {resolve(jsonResponse(grouped({apple: 1})));});
+        }));
+        const engine = createWordSourceSync(h.ports);
+        const a = engine.runSync('test');
+        await vi.waitFor(() => {expect(releases).toHaveLength(1);});
+        token = 'tok-b';
+        const b = engine.runSync('test');
+        await vi.waitFor(() => {expect(releases).toHaveLength(2);});
+        token = TOKEN;
+        // 挂起 A 的快照写入：旧实现会让 B 的解锁插进来，A 恢复后用过期基底把 B 的锁写回去。
+        let blocked = false;
+        let releaseWrite!: () => void;
+        const gate = new Promise<void>(resolve => {releaseWrite = resolve;});
+        const innerSnapshot = h.ports.writeSnapshot;
+        h.ports.writeSnapshot = async (cacheRecord, stateRecord) => {
+            if (!blocked) {
+                blocked = true;
+                await gate;
+            }
+            return innerSnapshot(cacheRecord, stateRecord);
+        };
+        releases[0]!();
+        await vi.waitFor(() => {expect(blocked).toBe(true);});
+        releases[1]!();
+        releaseWrite();
+        await expect(a).resolves.toEqual({kind: 'ok', wordCount: 1});
+        await expect(b).resolves.toEqual({kind: 'skipped', reason: 'host-unverified'});
+        const state = parseWordSourceStateRecord(h.state.value);
+        expect(state).toMatchObject({lastRequestStartedAt: 0, lastRequestRunId: '', verifiedHost: ORIGIN});
+        expect(state.lastRequestHost).toBeUndefined();
+        expect(state.lastRequestTokenFingerprint).toBeUndefined();
+        expect(state.tokenFingerprint).toBe(fingerprintToken(TOKEN));
+        expect(h.cache.value).toMatchObject({words: {apple: 1}});
+    });
+
+    it('A → B → A 两个 401 同时结算：A 的失败落回当前配置，不残留 B 的锁', async () => {
+        let token = TOKEN;
+        const h = makeHarness({token: async () => token});
+        h.state.value = verified();
+        const releases: Array<() => void> = [];
+        h.fetch.mockImplementation(async () => new Promise<Response>(resolve => {
+            releases.push(() => {resolve(jsonResponse('denied', 401));});
+        }));
+        const engine = createWordSourceSync(h.ports);
+        const a = engine.runSync('test');
+        await vi.waitFor(() => {expect(releases).toHaveLength(1);});
+        token = 'tok-b';
+        const b = engine.runSync('test');
+        await vi.waitFor(() => {expect(releases).toHaveLength(2);});
+        token = TOKEN;
+        // 挂起 A 的失败状态写入：旧实现会让 B 的解锁先完成，A 再用过期基底把 B 的锁写回去。
+        let blocked = false;
+        let releaseWrite!: () => void;
+        const gate = new Promise<void>(resolve => {releaseWrite = resolve;});
+        const innerWrite = h.ports.writeState;
+        h.ports.writeState = async value => {
+            if (!blocked) {
+                blocked = true;
+                await gate;
+            }
+            return innerWrite(value);
+        };
+        releases[0]!();
+        await vi.waitFor(() => {expect(blocked).toBe(true);});
+        releases[1]!();
+        releaseWrite();
+        await expect(a).resolves.toEqual({kind: 'failed', errorCode: 'auth', status: 401});
+        await expect(b).resolves.toEqual({kind: 'skipped', reason: 'host-unverified'});
+        const state = parseWordSourceStateRecord(h.state.value);
+        expect(state).toMatchObject({lastRequestStartedAt: 0, lastRequestRunId: '', lastErrorCode: 'auth', lastErrorStatus: 401});
+        expect(state.lastRequestHost).toBeUndefined();
+        expect(h.cache.value).toBeUndefined();
+    });
+
+    it('失败状态写入短暂抛错：按 runId 清锁，立即重试不被旧锁拦截', async () => {
+        const warn = vi.fn((_message: string) => undefined);
+        const h = makeHarness({warn});
+        h.state.value = verified();
+        h.fetch.mockImplementationOnce(async () => jsonResponse('denied', 401));
+        const originalWriteState = h.ports.writeState;
+        let writes = 0;
+        h.ports.writeState = async value => {
+            writes += 1;
+            if (writes === 2) throw new Error('secret transient failure at https://internal.example');
+            return originalWriteState(value);
+        };
+        const engine = createWordSourceSync(h.ports);
+        await expect(engine.runSync('test')).resolves.toEqual({kind: 'failed', errorCode: 'auth', status: 401});
+        // 失败状态没写成，但按 runId 补做了解锁：盘上不留本请求的锁。
+        expect(parseWordSourceStateRecord(h.state.value).lastRequestStartedAt).toBe(0);
+        expect(h.log.value).toEqual([expect.objectContaining({source: 'test', ok: false, errorCode: 'auth', status: 401})]);
+        const logged = warn.mock.calls.flat().map(String).join(' ');
+        expect(logged).toContain('Error');
+        expect(logged).not.toContain('secret transient failure');
+        // 立即重试：不被 3 分钟窗口拦下。
+        h.fetch.mockImplementation(async () => jsonResponse(grouped({apple: 1})));
+        await expect(engine.runSync('test')).resolves.toEqual({kind: 'ok', wordCount: 1});
+        expect(h.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('丢弃旧配置结论时锁释放失败：只按错误类型告警，不让请求抛出', async () => {
+        let token = TOKEN;
+        const warn = vi.fn((_message: string) => undefined);
+        const h = makeHarness({token: async () => token, warn});
+        h.state.value = verified();
+        let release!: (response: Response) => void;
+        h.fetch.mockImplementation(async () => new Promise<Response>(resolve => {release = resolve;}));
+        const engine = createWordSourceSync(h.ports);
+        const pending = engine.runSync('test');
+        await vi.waitFor(() => {expect(storedRunId(h)).toBe('run-0');});
+        h.ports.writeState = async () => {throw 'receiving end unavailable';};
+        token = 'tok-rotated';
+        release(jsonResponse(grouped({apple: 1})));
+        await expect(pending).resolves.toEqual({kind: 'skipped', reason: 'host-unverified'});
+        const logged = warn.mock.calls.flat().map(String).join(' ');
+        expect(logged).toContain('string');
+        expect(logged).not.toContain('receiving end');
+    });
+
+    it('同一配置在锁落盘前并发发起：共享同一条在途请求，只发一次网络请求', async () => {
+        const h = makeHarness();
+        h.state.value = verified();
+        h.fetch.mockImplementation(async () => jsonResponse(grouped({apple: 1})));
+        const originalWriteState = h.ports.writeState;
+        let writes = 0;
+        let releaseWrite!: () => void;
+        const gate = new Promise<void>(resolve => {releaseWrite = resolve;});
+        h.ports.writeState = async value => {
+            writes += 1;
+            if (writes === 1) await gate;
+            return originalWriteState(value);
+        };
+        const engine = createWordSourceSync(h.ports);
+        const first = engine.runSync('test');
+        const second = engine.runSync('test');
+        await vi.waitFor(() => {expect(writes).toBe(1);});
+        releaseWrite();
+        await expect(Promise.all([first, second])).resolves.toEqual([
+            {kind: 'ok', wordCount: 1}, {kind: 'ok', wordCount: 1},
+        ]);
+        expect(h.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('落盘锁按配置身份生效：同配置仍拦截，换令牌或换地址后旧锁被忽略', async () => {
+        const lockedByOldConfig = () => ({
+            ...emptyWordSourceState(), lastRequestStartedAt: BASE_TIME, lastRequestRunId: 'run-other',
+            lastRequestHost: ORIGIN, lastRequestTokenFingerprint: fingerprintToken(TOKEN),
+        });
+        const same = makeHarness();
+        same.state.value = lockedByOldConfig();
+        await expect(createWordSourceSync(same.ports).runSync('test')).resolves.toEqual({kind: 'skipped', reason: 'in-flight'});
+        expect(same.fetch).not.toHaveBeenCalled();
+        const rotated = makeHarness({token: async () => 'tok-rotated'});
+        rotated.state.value = lockedByOldConfig();
+        rotated.fetch.mockImplementation(async () => jsonResponse(grouped({pear: 2})));
+        await expect(createWordSourceSync(rotated.ports).runSync('test')).resolves.toEqual({kind: 'ok', wordCount: 1});
+        const moved = makeHarness({settings: async () => ({enabled: true, apiUrl: 'https://other.example.com'})});
+        moved.state.value = lockedByOldConfig();
+        moved.fetch.mockImplementation(async () => jsonResponse(grouped({})));
+        await expect(createWordSourceSync(moved.ports).runSync('test')).resolves.toEqual({kind: 'ok', wordCount: 0});
+    });
+});
+
+describe('日志读写故障隔离', () => {
+    it('不同配置并行结算时日志追加串行化，不丢失任一条记录', async () => {
+        let token = TOKEN;
+        const h = makeHarness({token: async () => token});
+        h.state.value = verified();
+        const originalReadLog = h.ports.readLog;
+        let activeReads = 0;
+        let maxActiveReads = 0;
+        let releaseFirstRead!: () => void;
+        const firstReadGate = new Promise<void>(resolve => {releaseFirstRead = resolve;});
+        h.ports.readLog = async () => {
+            activeReads += 1;
+            maxActiveReads = Math.max(maxActiveReads, activeReads);
+            try {
+                if (activeReads === 1) await firstReadGate;
+                return await originalReadLog();
+            } finally {
+                activeReads -= 1;
+            }
+        };
+        h.fetch.mockImplementation(async (_input, init) => {
+            const requestToken = new Headers(init?.headers).get('authorization');
+            return jsonResponse(grouped(requestToken === `Bearer ${TOKEN}` ? {apple: 1} : {pear: 2}));
+        });
+        const engine = createWordSourceSync(h.ports);
+        const a = engine.runSync('test');
+        await vi.waitFor(() => {expect(activeReads).toBe(1);});
+        // A 已在 A 身份下完成状态结算并卡在日志旁路；切到 B 后，B 也可独立完成状态结算。
+        token = 'tok-b';
+        await expect(engine.runSync('test')).resolves.toEqual({kind: 'ok', wordCount: 1});
+        releaseFirstRead();
+        await expect(a).resolves.toEqual({kind: 'ok', wordCount: 1});
+        await vi.waitFor(() => {expect(h.log.value).toHaveLength(2);});
+        expect(maxActiveReads).toBe(1);
+        expect(h.log.value).toEqual(expect.arrayContaining([
+            expect.objectContaining({source: 'test', ok: true, wordCount: 1}),
+            expect.objectContaining({source: 'test', ok: true, wordCount: 1}),
+        ]));
+    });
+
+    it('旧请求 401 的日志读取被挂起后换令牌：新验证与词表不被旧 401 覆盖', async () => {
+        let token = TOKEN;
+        const h = makeHarness({token: async () => token});
+        h.state.value = verified();
+        h.fetch.mockImplementationOnce(async () => jsonResponse('denied', 401));
+        h.fetch.mockImplementation(async () => jsonResponse(grouped({pear: 2})));
+        let logBlocked = false;
+        let releaseLog!: () => void;
+        const logGate = new Promise<void>(resolve => {releaseLog = resolve;});
+        const innerReadLog = h.ports.readLog;
+        h.ports.readLog = async () => {
+            if (!logBlocked) {
+                logBlocked = true;
+                await logGate;
+            }
+            return innerReadLog();
+        };
+        const engine = createWordSourceSync(h.ports);
+        const a = engine.runSync('test');
+        await vi.waitFor(() => {expect(logBlocked).toBe(true);});
+        // A 的 401 已落盘，日志读到一半挂起；此时切令牌并让 B 同步成功。
+        expect(parseWordSourceStateRecord(h.state.value)).toMatchObject({lastErrorCode: 'auth', lastRequestStartedAt: 0});
+        token = 'tok-b';
+        const b = engine.runSync('test');
+        await expect(b).resolves.toEqual({kind: 'ok', wordCount: 1});
+        releaseLog();
+        await expect(a).resolves.toEqual({kind: 'failed', errorCode: 'auth', status: 401});
+        // 恢复 A 只补日志，绝不把 B 的验证与词表改回旧令牌。
+        const state = parseWordSourceStateRecord(h.state.value);
+        expect(state).toMatchObject({verifiedHost: ORIGIN, tokenFingerprint: fingerprintToken('tok-b'), lastErrorCode: undefined});
+        expect(h.cache.value).toMatchObject({fetchedAt: BASE_TIME, words: {pear: 2}});
+    });
+
+    it('日志读取失败：成功照常落盘并广播，锁照常释放，不拿单条日志覆盖既有历史', async () => {
+        const warn = vi.fn((_message: string) => undefined);
+        const h = makeHarness({readLog: async () => {throw new Error('log token=tok-secret https://internal.example');}, warn});
+        h.state.value = verified();
+        h.log.value = [{time: 1, source: 'auto', ok: true, durationMs: 1}];
+        h.fetch.mockImplementation(async () => jsonResponse(grouped({apple: 1})));
+        await expect(createWordSourceSync(h.ports).runSync('test')).resolves.toEqual({kind: 'ok', wordCount: 1});
+        expect(h.cache.value).toMatchObject({words: {apple: 1}});
+        expect(h.broadcast).toHaveBeenCalledTimes(1);
+        expect(parseWordSourceStateRecord(h.state.value).lastRequestStartedAt).toBe(0);
+        expect(warn).toHaveBeenCalled();
+        expect(h.log.value).toEqual([{time: 1, source: 'auto', ok: true, durationMs: 1}]);
+        // 告警只记录错误类型：错误消息里的令牌与地址绝不能出现。
+        const logged = warn.mock.calls.flat().map(String).join(' ');
+        expect(logged).toContain('Error');
+        expect(logged).not.toContain('tok-secret');
+        expect(logged).not.toContain('internal.example');
+    });
+
+    it('日志写入失败：成功照常落盘并广播，锁照常释放', async () => {
+        const warn = vi.fn((_message: string) => undefined);
+        const h = makeHarness({writeLog: async () => {throw new Error('log write failed');}, warn});
+        h.state.value = verified();
+        h.fetch.mockImplementation(async () => jsonResponse(grouped({apple: 1})));
+        await expect(createWordSourceSync(h.ports).runSync('test')).resolves.toEqual({kind: 'ok', wordCount: 1});
+        expect(h.cache.value).toMatchObject({words: {apple: 1}});
+        expect(h.broadcast).toHaveBeenCalledTimes(1);
+        const state = parseWordSourceStateRecord(h.state.value);
+        expect(state).toMatchObject({lastSuccessAt: BASE_TIME, lastRequestStartedAt: 0, verifiedHost: ORIGIN});
+        expect(warn).toHaveBeenCalled();
+    });
+});
+
+describe('单飞生命周期与收尾隔离', () => {
+    it.each([
+        ['日志读取', 'readLog'],
+        ['日志写入', 'writeLog'],
+        ['广播', 'broadcastChanged'],
+    ] as const)('旧请求的%s被挂起时切回原配置：单飞已释放，第三次调用重新取数并处理 401', async (_label, pausePort) => {
+        let token = TOKEN;
+        const h = makeHarness({token: async () => token});
+        h.state.value = verified();
+        // A 成功（apple）→ B 成功（pear）→ 第三次（A）预设 401。
+        let fetchCall = 0;
+        h.fetch.mockImplementation(async () => {
+            fetchCall += 1;
+            if (fetchCall === 3) return jsonResponse('denied', 401);
+            return jsonResponse(grouped(fetchCall === 1 ? {apple: 1} : {pear: 2}));
+        });
+        // 只挂起 A 的第一次收尾调用，B 与第三次的收尾正常完成。
+        let blocked = false;
+        let releaseFinish!: () => void;
+        const finishGate = new Promise<void>(resolve => {releaseFinish = resolve;});
+        if (pausePort === 'readLog') {
+            const inner = h.ports.readLog;
+            h.ports.readLog = async () => {
+                if (!blocked) {blocked = true; await finishGate;}
+                return inner();
+            };
+        } else if (pausePort === 'writeLog') {
+            const inner = h.ports.writeLog;
+            h.ports.writeLog = async entries => {
+                if (!blocked) {blocked = true; await finishGate;}
+                return inner(entries);
+            };
+        } else {
+            const inner = h.ports.broadcastChanged;
+            h.ports.broadcastChanged = async () => {
+                if (!blocked) {blocked = true; await finishGate;}
+                return inner();
+            };
+        }
+        const engine = createWordSourceSync(h.ports);
+        const first = engine.runSync('test');
+        await vi.waitFor(() => {expect(blocked).toBe(true);});
+        // A 的状态已经结算：词表与验证属于 A、锁已释放，单飞资格不再被日志/广播占用。
+        expect(h.cache.value).toMatchObject({words: {apple: 1}});
+        expect(parseWordSourceStateRecord(h.state.value)).toMatchObject({tokenFingerprint: fingerprintToken(TOKEN), lastRequestStartedAt: 0});
+        expect(engine.inFlightBusy()).toBe(false);
+        // B 成功写入自己的词表与验证，再切回 A。
+        token = 'tok-b';
+        await expect(engine.runSync('test')).resolves.toEqual({kind: 'ok', wordCount: 1});
+        token = TOKEN;
+        const third = engine.runSync('test');
+        try {
+            // 第三次必须真的发起请求，而不是复用 A 还挂在收尾阶段的旧成功结果。
+            await vi.waitFor(() => {expect(h.fetch).toHaveBeenCalledTimes(3);});
+        } finally {
+            releaseFinish();
+        }
+        await expect(third).resolves.toEqual({kind: 'failed', errorCode: 'auth', status: 401});
+        await expect(first).resolves.toEqual({kind: 'ok', wordCount: 1});
+        // 401 已按当前配置 A 落盘；旧 A 的收尾只补日志/广播，不改写已结算状态。
+        expect(parseWordSourceStateRecord(h.state.value)).toMatchObject({
+            lastErrorCode: 'auth', lastErrorStatus: 401, lastRequestStartedAt: 0, lastRequestRunId: '',
+        });
+        expect(h.cache.value).toMatchObject({words: {pear: 2}});
+    });
+});
+
 describe('缓存/状态/日志数据模型', () => {
     it('日志环形缓冲保留最近 100 条', () => {
         let entries: unknown = [];
@@ -618,6 +1232,15 @@ describe('缓存/状态/日志数据模型', () => {
             lastSuccessAt: 1, lastManualAt: 2, lastRequestStartedAt: 3, lastRequestRunId: 'r', verifiedHost: ORIGIN,
             lastErrorCode: 'rate-limit', lastErrorStatus: 429, lastErrorAt: 5, cooldownUntil: 6,
         });
+    });
+
+    it('在途锁身份字段按严格字符串保留，垃圾值逐项丢弃', () => {
+        expect(parseWordSourceStateRecord({
+            lastRequestHost: ORIGIN, lastRequestTokenFingerprint: 'deadbeef',
+        })).toMatchObject({lastRequestHost: ORIGIN, lastRequestTokenFingerprint: 'deadbeef'});
+        const junk = parseWordSourceStateRecord({lastRequestHost: 7, lastRequestTokenFingerprint: {hash: 'x'}});
+        expect(junk.lastRequestHost).toBeUndefined();
+        expect(junk.lastRequestTokenFingerprint).toBeUndefined();
     });
 
     it('日志条目白名单拒绝各字段非法变体', () => {

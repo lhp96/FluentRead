@@ -8,6 +8,9 @@
  * 读状态给页面的不是落盘原文，而是后台按当前配置与当前令牌重新派生的验证结论：令牌清空或更换后
  * verifiedHost 立即为空；读缓存时用同一次 get([cache, state]) 取回词表与验证状态这一份快照再复核，
  * 失效返回哨兵而不是旧词表，内容侧据此同步卸载扫描器；令牌本身永不离开后台（页面记录连指纹也不下发）。
+ * 在途请求的并发与丢弃由引擎按「地址 + 令牌 + 总开关」身份复核，加锁/结算/解锁由引擎串行化；
+ * 本文件只负责把同一份配置身份交给引擎，并保证派生给页面的状态里不含令牌指纹与在途锁身份。
+ * 日志读写故障由引擎降级为告警，不改变同步结论；安装检查、自动同步与广播的告警只记录错误类型。
  * 令牌变化经既有缓存变化广播通知页面重新取派生状态；广播失败只记录脱敏告警并按退避有界重试，
  * 避免一次短暂的标签页查询失败让旧高亮永久残留。冷启动水合期间的配置应用不是用户变更，不触发广播。
  * 模块边界：只装配浏览器 API 与配置读取；取数决策、响应校验、冷却与日志逻辑由 features/wordSource 引擎负责。
@@ -127,10 +130,13 @@ async function readSnapshotPair(): Promise<WordSourceSnapshot> {
  * 页面拿到的验证状态由后台重新派生：主机、令牌非空与令牌指纹都必须与当前配置一致。
  * 令牌清空/更换后 verifiedHost 立即为空，内容侧静止门据此卸载扫描器；
  * 令牌指纹只用于后台比较，不随派生记录发给页面（页面不需要也不应持有令牌的任何派生值）。
+ * 在途锁的主机与令牌指纹同样只留在后台，页面状态不携带锁的配置身份。
  */
 function derivePageState(state: WordSourceStateRecord): WordSourceStateRecord {
     const pageState = {...state};
     delete pageState.tokenFingerprint;
+    delete pageState.lastRequestTokenFingerprint;
+    delete pageState.lastRequestHost;
     return isVerifiedForCurrentConfig(state) ? pageState : {...pageState, verifiedHost: ''};
 }
 
@@ -248,7 +254,7 @@ export function installWordSourceSyncMaintenance(broadcastChanged: () => Promise
             if (!current) await browser.alarms.create(ALARM, {delayInMinutes: 1, periodInMinutes: 60});
             await runAutoSyncIfNeeded(broadcastChanged);
         } catch (error) {
-            console.warn('[FluentRead] 词源同步定时任务安装或启动检查失败：', error);
+            console.warn(`[FluentRead] 词源同步定时任务安装或启动检查失败（${errorKind(error)}）`);
         }
     });
 }
@@ -295,7 +301,7 @@ async function runAutoSyncIfNeeded(broadcastChanged: () => Promise<void>): Promi
         if (!shouldRun) return;
         await engine.runSync('auto');
     } catch (error) {
-        console.warn('[FluentRead] 词源自动同步失败：', error);
+        console.warn(`[FluentRead] 词源自动同步失败（${errorKind(error)}）`);
     }
 }
 

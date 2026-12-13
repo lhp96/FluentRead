@@ -2,7 +2,7 @@ import {parseHTML} from 'linkedom';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {Config, normalizeConfig} from '@/src/core/config/model';
 import {createExpressionIndex, iterateExpressionMatches, matchExpressions, reencounterSentence, reencounterSnapshot, reencounterTerm, type ReencounterEntry} from '@/src/features/vocabulary/domain/reencounter';
-import {scanReadingExpressionsWork, type ReadingScan, type ScanEntry} from '@/src/features/vocabulary/content/readingText';
+import {scanReadingExpressionsWork, type ReadingScan, type ReencounterOccurrence, type ScanEntry} from '@/src/features/vocabulary/content/readingText';
 import {installReencounterScanner, isTranslationMutation, removeRangesForNode, REENCOUNTER_HIGHLIGHT} from '@/src/features/vocabulary/content/scanner';
 import type {VocabularyEntry} from '@/src/features/vocabulary/learningModel';
 import sharedRules from '@/src/ui/styles/vocabulary-reencounter.css?inline';
@@ -23,7 +23,7 @@ function dom(html: string) {
   Object.assign(window, {innerHeight: 800, CSS: {highlights: new Map()}, Highlight: class extends Set {},
     getComputedStyle: (element: Element) => ({display: element.getAttribute('data-display') || (/^(SPAN|EM|STRONG|B|I|SLOT)$/u.test(element.tagName) ? 'inline' : 'block'), visibility: element.getAttribute('data-visibility') || 'visible'}),
   });
-  window.HTMLElement.prototype.getBoundingClientRect = function () {return {top: this.hasAttribute('data-far') ? 3000 : 100, bottom: this.hasAttribute('data-far') ? 3100 : 140, left: 0, right: 100, width: 100, height: 40} as DOMRect;};
+  window.HTMLElement.prototype.getBoundingClientRect = function () {return {top: this.hasAttribute('data-current-far') || this.hasAttribute('data-far') ? 3000 : 100, bottom: this.hasAttribute('data-current-far') || this.hasAttribute('data-far') ? 3100 : 140, left: 0, right: 100, width: 100, height: 40} as DOMRect;};
   document.createRange = (() => {
     const range = {startContainer: null as unknown as Text, endContainer: null as unknown as Text, startOffset: 0, endOffset: 0,
       setStart(node: Text, offset: number) {range.startContainer = node; range.startOffset = offset;},
@@ -577,6 +577,89 @@ describe('reading work stops and yields before blocking the page', () => {
     f.document.dispatchEvent(new f.window.Event('scroll')); expect(f.frames.size).toBe(1); expect(paint.size).toBe(2);
     await vi.advanceTimersByTimeAsync(180); f.finish(); expect(paint.size).toBe(2);
     expect(f.changed.mock.calls.at(-1)![0]).toHaveLength(2); f.scanner.dispose();
+  });
+  it('rescans the final viewport once after scrolling or resizing during a long scan', async () => {
+    const f = sliced('<p>art</p><p id="destination" data-current-far data-range-far>art</p><section>' + '<span></span>'.repeat(1000) + '</section>');
+    const target = f.document.getElementById('destination')!;
+    const bounds = vi.spyOn(target, 'getBoundingClientRect');
+    f.scanner.setEntries([saved('art')]);
+    await vi.advanceTimersByTimeAsync(180);
+    f.finish();
+    expect(f.changed.mock.calls.at(-1)![0]).toHaveLength(1);
+    const paint = f.window.CSS.highlights.get(REENCOUNTER_HIGHLIGHT)!;
+    const notifications = f.changed.mock.calls.length;
+    f.scanner.refresh();
+    await vi.advanceTimersByTimeAsync(180);
+    expect(bounds).toHaveBeenCalledTimes(2);
+    const pending = [...f.frames.keys()];
+    expect(pending).toHaveLength(1);
+    // Simulate movement without a DOM mutation that could mask a dropped scroll event.
+    bounds.mockReturnValue({top: 100, bottom: 140, width: 100, height: 40} as DOMRect);
+    target.removeAttribute('data-current-far');
+    target.setAttribute('data-current-far', 'true');
+    target.removeAttribute('data-range-far');
+    f.document.dispatchEvent(new f.window.Event('scroll'));
+    f.window.dispatchEvent(new f.window.Event('resize'));
+    f.document.dispatchEvent(new f.window.Event('scroll'));
+    expect([...f.frames.keys()]).toEqual(pending);
+    f.finish();
+    // The stale viewport result must not replace the last committed paint.
+    expect(f.changed).toHaveBeenCalledTimes(notifications);
+    expect(paint.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(0);
+    f.finish();
+    expect(f.changed.mock.calls.at(-1)![0]).toHaveLength(2);
+    expect(f.changed.mock.calls.at(-1)![0][1].ranges[0].startContainer).toBe(target.firstChild);
+    await vi.runAllTimersAsync();
+    expect(f.frames.size).toBe(0);
+    expect(bounds).toHaveBeenCalledTimes(3);
+    f.scanner.dispose();
+  });
+  it('持续滚动跨多轮扫描时仍在有限时间内提交新视口的匹配', async () => {
+    const f = sliced('<p>art</p><p id="destination" data-current-far data-range-far>art</p><section>' + '<span></span>'.repeat(1000) + '</section>');
+    const target = f.document.getElementById('destination')!;
+    const bounds = vi.spyOn(target, 'getBoundingClientRect');
+    f.scanner.setEntries([saved('art')]);
+    await vi.advanceTimersByTimeAsync(180);
+    f.finish();
+    expect(f.changed.mock.calls.at(-1)![0]).toHaveLength(1);
+    const notifications = f.changed.mock.calls.length;
+    f.scanner.refresh();
+    await vi.advanceTimersByTimeAsync(180);
+    // 目标段落已进入新视口；只改几何、不制造可观察的 DOM 变更，让补扫只能由滚动事件驱动。
+    bounds.mockReturnValue({top: 100, bottom: 140, width: 100, height: 40} as DOMRect);
+    target.removeAttribute('data-range-far');
+    let committedDuringScroll = false;
+    let scrollFrames = 0;
+    for (; scrollFrames < 120 && !committedDuringScroll; scrollFrames += 1) {
+      f.document.dispatchEvent(new f.window.Event('scroll'));
+      const pending = f.frames.entries().next().value;
+      if (pending) {
+        f.frames.delete(pending[0]);
+        pending[1](0);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      committedDuringScroll = f.changed.mock.calls.at(-1)![0].some((occurrence: ReencounterOccurrence) =>
+        occurrence.ranges[0]?.startContainer === target.firstChild);
+    }
+    // 每帧都在滚动，新视口匹配仍在有限帧数内被提交，而不是等滚动停下后才补。
+    expect(committedDuringScroll).toBe(true);
+    expect(scrollFrames).toBeLessThan(60);
+    expect(f.changed.mock.calls.length).toBeGreaterThan(notifications);
+    f.scanner.dispose();
+  });
+  it('drops pending viewport work when a replacement scan takes ownership', async () => {
+    const f = sliced();
+    f.scanner.setEntries([saved('art')]);
+    await vi.advanceTimersByTimeAsync(180);
+    f.document.dispatchEvent(new f.window.Event('scroll'));
+    f.scanner.setEntries([saved('other')]);
+    await vi.advanceTimersByTimeAsync(180);
+    f.finish();
+    await vi.runAllTimersAsync();
+    expect(f.frames.size).toBe(0);
+    expect(f.changed.mock.calls.at(-1)![0]).toEqual([]);
+    f.scanner.dispose();
   });
   it('keeps every painted range when the page inserts real content, then replaces paint on the next commit', async () => {
     const f = sliced('<p>art</p><p>craft</p>');

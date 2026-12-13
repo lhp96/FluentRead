@@ -5,6 +5,8 @@
  * 走真实引擎与 stub 的 browser 存储/闹钟端口完成一次成功同步；安装时幂等建 60 分钟检查点闹钟并执行一次阈值判断；
  * 冷启动配置延迟水合：启动检查、闹钟、测试连接与读状态都等到 configReady 后再判定，首次加载令牌不广播；
  * 令牌清空/更换后读状态派生为空 verifiedHost（页面拿不到令牌/指纹），读缓存返回未验证哨兵而不是旧词表；
+ * 请求在途换令牌时迟到的成功整份作废，页面仍拿未验证哨兵且旧锁已释放；日志读写故障不影响同步成功与广播；
+ * 在途锁记录的主机与令牌指纹只留在后台，派生给页面的状态不含这些字段；启动检查与自动同步的告警只记错误类型；
  * 令牌变化广播一次且监听幂等；广播失败记录脱敏告警并按 500ms/1.5s/4s 有界重试，恢复后不再重试；
  * 遗留 http 配置（含本机回环）一律按未配置处理：自动同步与测试连接保持静止，派生验证对页面返回未验证。
  * 模块边界：只验证装配与门控契约；引擎语义由 wordSourceSyncEngine.test.ts 单独覆盖。
@@ -15,7 +17,7 @@ import {
     WORD_SOURCE_READ_LOG_MESSAGE, WORD_SOURCE_READ_STATE_MESSAGE, WORD_SOURCE_REFRESH_NOW_MESSAGE,
     WORD_SOURCE_TEST_CONNECTION_MESSAGE,
 } from '@/src/features/wordSource/protocol';
-import {emptyWordSourceState, WORD_SOURCE_CACHE_KEY, WORD_SOURCE_STATE_KEY} from '@/src/features/wordSource/cacheModel';
+import {emptyWordSourceState, WORD_SOURCE_CACHE_KEY, WORD_SOURCE_LOG_KEY, WORD_SOURCE_STATE_KEY} from '@/src/features/wordSource/cacheModel';
 import {fingerprintToken} from '@/src/features/wordSource/syncEngine';
 
 /** 已验证主机 + 当前令牌指纹（与 configState.token.wordSource 对应）。 */
@@ -236,7 +238,8 @@ describe('词源同步后台装配', () => {
         const runtime = await import('@/src/app/background/wordSourceSyncRuntime');
         runtime.installWordSourceSyncMaintenance(async () => undefined);
         await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-        const listener = browser.alarms.onAlarm.addListener.mock.calls[0][0] as (alarm: {name: string}) => void;
+        const listener = (globalThis as typeof globalThis & {browser: ReturnType<typeof mockBrowser> extends {ports: infer P} ? P : never})
+            .browser.alarms.onAlarm.addListener.mock.calls[0][0] as (alarm: {name: string}) => void;
         listener({name: 'fluentread-other-alarm'});
         await new Promise(resolve => {setTimeout(resolve, 10);});
         expect(fetch).toHaveBeenCalledTimes(1);
@@ -264,6 +267,10 @@ describe('词源同步后台装配', () => {
         runtime.installWordSourceSyncMaintenance(async () => undefined);
         await vi.waitFor(() => expect(warnSpy).toHaveBeenCalled());
         expect(fetch).not.toHaveBeenCalled();
+        // 告警只记录错误类型：存储错误原文（可能带键名或地址）不进入日志。
+        const logged = warnSpy.mock.calls.flat().map(String).join(' ');
+        expect(logged).toContain('Error');
+        expect(logged).not.toContain('storage unavailable');
         warnSpy.mockRestore();
     });
 
@@ -596,7 +603,8 @@ describe('词源同步后台装配', () => {
         configState.wordSourceApiUrl = '';
         const runtime = await import('@/src/app/background/wordSourceSyncRuntime');
         runtime.installWordSourceSyncMaintenance(async () => undefined);
-        const listener = browser.alarms.onAlarm.addListener.mock.calls[0][0] as (alarm: {name: string}) => void;
+        const listener = (globalThis as typeof globalThis & {browser: ReturnType<typeof mockBrowser> extends {ports: infer P} ? P : never})
+            .browser.alarms.onAlarm.addListener.mock.calls[0][0] as (alarm: {name: string}) => void;
         listener({name: 'fluentread-word-source-sync'});
         await new Promise(resolve => {setTimeout(resolve, 20);});
         expect(fetch).not.toHaveBeenCalled();
@@ -866,5 +874,101 @@ describe('词源同步后台装配', () => {
         configGate.fail();
         await expect(testConnection.handle({type: WORD_SOURCE_TEST_CONNECTION_MESSAGE}, {sender: settings}))
             .resolves.toEqual({kind: 'ok', wordCount: 1});
+    });
+
+    it('在途换令牌：迟到成功不落盘，页面仍拿到未验证哨兵，旧锁已释放', async () => {
+        const {ports, store} = mockBrowser();
+        // 总开关关闭让启动阈值检查静止，避免它占用被挂起的 fetch。
+        configState.wordSourceHighlightEnabled = false;
+        store.set(WORD_SOURCE_STATE_KEY, verifiedState());
+        const runtime = await import('@/src/app/background/wordSourceSyncRuntime');
+        const [testConnection, , readState, readCache] = runtime.createWordSourceBackgroundHandlers();
+        const settings = {id: extensionId, url: ports.runtime.getURL('/options.html')};
+        const content = {id: extensionId, url: 'https://page.example/a'};
+        const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
+        let release!: (response: Response) => void;
+        fetchMock.mockImplementationOnce(async () => new Promise<Response>(resolve => {release = resolve;}));
+        const pending = Promise.resolve(testConnection.handle({type: WORD_SOURCE_TEST_CONNECTION_MESSAGE}, {sender: settings}));
+        await vi.waitFor(() => expect((store.get(WORD_SOURCE_STATE_KEY) as {lastRequestRunId?: string}).lastRequestRunId).toBeTruthy());
+        // 请求在途时换令牌：旧令牌的验证结论必须原样保留，不能被迟到的成功改写。
+        setConfigToken('tok-rotated');
+        release(jsonResponse(groupedBody({apple: 1})));
+        await expect(pending).resolves.toEqual({kind: 'skipped', reason: 'host-unverified'});
+        expect(store.get(WORD_SOURCE_CACHE_KEY)).toBeUndefined();
+        const state = store.get(WORD_SOURCE_STATE_KEY) as Record<string, unknown>;
+        expect(state).toMatchObject({verifiedHost: 'https://word-source.example:9443',
+            tokenFingerprint: fingerprintToken('tok-test'), lastRequestStartedAt: 0, lastRequestRunId: ''});
+        // 新令牌拿不到任何验证结论与词表；旧锁不挡新配置。
+        await expect(readState.handle({type: WORD_SOURCE_READ_STATE_MESSAGE}, {sender: settings}))
+            .resolves.toMatchObject({verifiedHost: ''});
+        await expect(readCache.handle({type: WORD_SOURCE_READ_CACHE_MESSAGE}, {sender: content}))
+            .resolves.toBe(WORD_SOURCE_CACHE_UNVERIFIED);
+    });
+
+    it('日志读取失败不影响同步成功：缓存与验证照常落盘并广播', async () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const {ports, store} = mockBrowser();
+        configState.wordSourceHighlightEnabled = false;
+        const runtime = await import('@/src/app/background/wordSourceSyncRuntime');
+        const broadcasts: unknown[] = [];
+        const [testConnection] = runtime.createWordSourceBackgroundHandlers({
+            broadcastTabMessage: async (message: unknown) => {broadcasts.push(message);},
+        });
+        const settings = {id: extensionId, url: ports.runtime.getURL('/options.html')};
+        const innerGet = ports.storage.local.get;
+        ports.storage.local.get = vi.fn(async (key: string | string[]) => {
+            if (key === WORD_SOURCE_LOG_KEY) throw new Error('log storage unavailable');
+            return innerGet(key);
+        });
+        await expect(testConnection.handle({type: WORD_SOURCE_TEST_CONNECTION_MESSAGE}, {sender: settings}))
+            .resolves.toEqual({kind: 'ok', wordCount: 1});
+        expect(store.get(WORD_SOURCE_CACHE_KEY)).toMatchObject({words: {apple: 1}});
+        expect(store.get(WORD_SOURCE_STATE_KEY)).toMatchObject({
+            verifiedHost: 'https://word-source.example:9443', lastRequestStartedAt: 0, lastRequestRunId: '',
+        });
+        expect(broadcasts).toContainEqual({type: WORD_SOURCE_CACHE_CHANGED_MESSAGE});
+        expect(warnSpy).toHaveBeenCalled();
+        warnSpy.mockRestore();
+    });
+
+    it('日志写入失败不影响同步成功：缓存与验证照常落盘并广播', async () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const {ports, store} = mockBrowser();
+        configState.wordSourceHighlightEnabled = false;
+        const runtime = await import('@/src/app/background/wordSourceSyncRuntime');
+        const broadcasts: unknown[] = [];
+        const [testConnection] = runtime.createWordSourceBackgroundHandlers({
+            broadcastTabMessage: async (message: unknown) => {broadcasts.push(message);},
+        });
+        const settings = {id: extensionId, url: ports.runtime.getURL('/options.html')};
+        const innerSet = ports.storage.local.set;
+        ports.storage.local.set = vi.fn(async (patch: Record<string, unknown>) => {
+            if (patch[WORD_SOURCE_LOG_KEY] !== undefined) throw new Error('log storage read-only');
+            return innerSet(patch);
+        });
+        await expect(testConnection.handle({type: WORD_SOURCE_TEST_CONNECTION_MESSAGE}, {sender: settings}))
+            .resolves.toEqual({kind: 'ok', wordCount: 1});
+        expect(store.get(WORD_SOURCE_CACHE_KEY)).toMatchObject({words: {apple: 1}});
+        expect(store.get(WORD_SOURCE_STATE_KEY)).toMatchObject({
+            verifiedHost: 'https://word-source.example:9443', lastRequestStartedAt: 0, lastRequestRunId: '',
+        });
+        expect(broadcasts).toContainEqual({type: WORD_SOURCE_CACHE_CHANGED_MESSAGE});
+        expect(warnSpy).toHaveBeenCalled();
+        warnSpy.mockRestore();
+    });
+
+    it('在途锁身份只留在后台：页面状态不含锁主机与令牌指纹', async () => {
+        const {ports, store} = mockBrowser();
+        configState.wordSourceHighlightEnabled = false;
+        store.set(WORD_SOURCE_STATE_KEY, {...verifiedState(), lastRequestStartedAt: 1, lastRequestRunId: 'run-live',
+            lastRequestHost: 'https://word-source.example:9443', lastRequestTokenFingerprint: fingerprintToken('tok-test')});
+        const runtime = await import('@/src/app/background/wordSourceSyncRuntime');
+        const [, , readState] = runtime.createWordSourceBackgroundHandlers();
+        const settings = {id: extensionId, url: ports.runtime.getURL('/options.html')};
+        const pageState = await readState.handle({type: WORD_SOURCE_READ_STATE_MESSAGE}, {sender: settings}) as Record<string, unknown>;
+        expect(pageState).toMatchObject({verifiedHost: 'https://word-source.example:9443'});
+        expect(Object.hasOwn(pageState, 'lastRequestHost')).toBe(false);
+        expect(Object.hasOwn(pageState, 'lastRequestTokenFingerprint')).toBe(false);
+        expect(JSON.stringify(pageState)).not.toContain(fingerprintToken('tok-test'));
     });
 });

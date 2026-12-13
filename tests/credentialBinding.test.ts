@@ -42,6 +42,14 @@ function rebound(
 }
 
 describe('凭据与真实请求目的地绑定', () => {
+    it('词源地址变更会解绑旧令牌，等效 origin 保留令牌', () => {
+        const current = normalizeConfig({...new Config(), wordSourceApiUrl: 'https://source.example/', token: {wordSource: 'old'}});
+        const same = transition(current, {wordSourceApiUrl: 'https://source.example'});
+        const changed = transition(current, {wordSourceApiUrl: 'https://other.example'});
+        expect(rebound(current, same).token.wordSource).toBe('old');
+        expect(rebound(current, changed).token.wordSource).toBeUndefined();
+        expect(rebound(current, changed, new Set(['wordSource'])).token.wordSource).toBe('old');
+    });
     it('DeepL 套餐切换按真实端点解绑旧凭据，并保留显式重绑与稳定代理', () => {
         const free = configured(services.deepL, {deeplApiPlan: 'free'});
         const pro = transition(free, {deeplApiPlan: 'pro'});

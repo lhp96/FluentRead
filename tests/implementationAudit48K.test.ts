@@ -344,6 +344,48 @@ describe('48K 当前写作学习装配公开消费者', () => {
         await settle();
         expect(report).toHaveBeenCalledWith('[FluentRead] 生词高亮挂载失败', failed);
         expect(getFullPageTranslationProgress()).toMatchObject({active: true, completed: 1});
+        await vi.runAllTimersAsync();
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(2);
+        updateFullPageTranslationProgress(id, {running: 0, queued: 0, offscreen: 0, completed: 2});
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(2);
+    });
+    it('连续失败只有限重试，恢复原文再翻译可以重新挂载', async () => {
+        const runtime = learning({on: true, writing: {enabled: false}, wordSourceHighlightEnabled: true});
+        await runtime.mountEnabled(activation());
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const fail = () => {throw new Error('mount unavailable');};
+        for (let attempt = 0; attempt < 3; attempt++) ports.mountWordSource.mockImplementationOnce(fail);
+        const id = startFullPageTranslationProgress();
+        const translated = {running: 0, queued: 0, offscreen: 0, completed: 1};
+        updateFullPageTranslationProgress(id, translated);
+        await vi.dynamicImportSettled();
+        await vi.runAllTimersAsync();
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(3);
+        finishFullPageTranslationProgress(id);
+        updateFullPageTranslationProgress(startFullPageTranslationProgress(), translated);
+        await vi.dynamicImportSettled();
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(4);
+    });
+    it.each(['restore', 'abort', 'supersede', 'invalid'])('挂载失败后的旧重试不能越过 %s', async action => {
+        const runtime = learning({on: true, writing: {enabled: false}, wordSourceHighlightEnabled: true});
+        const controller = new AbortController();
+        const page = {isInvalid: false};
+        await runtime.mountEnabled({...activation(controller), ctx: page as ContentScriptContext});
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        ports.mountWordSource.mockImplementationOnce(() => {throw new Error('mount unavailable');});
+        const id = startFullPageTranslationProgress();
+        const translated = {running: 0, queued: 0, offscreen: 0, completed: 1};
+        updateFullPageTranslationProgress(id, translated);
+        if (action === 'supersede') {
+            finishFullPageTranslationProgress(id);
+            updateFullPageTranslationProgress(startFullPageTranslationProgress(), translated);
+        }
+        await vi.dynamicImportSettled();
+        if (action === 'restore') finishFullPageTranslationProgress(id);
+        if (action === 'abort') controller.abort();
+        if (action === 'invalid') page.isInvalid = true;
+        await vi.runAllTimersAsync();
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(action === 'supersede' ? 2 : 1);
     });
     it('已翻译页面开关打开才挂载动态模块，隐身窗口下静止', async () => {
         const config = {on: true, writing: {enabled: false}, wordSourceHighlightEnabled: true};

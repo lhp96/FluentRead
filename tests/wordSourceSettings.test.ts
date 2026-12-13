@@ -348,6 +348,33 @@ describe('生词高亮设置面板', () => {
         expect(store.patches).toHaveBeenCalledWith({wordSourceApiUrl: ''}, expect.anything());
     });
 
+    it('地址切换使未保存的令牌草稿失效，等效地址保留草稿', async () => {
+        await mountPanel();
+        fire(byClass('fr-ws-conn-head'), 'onClick');
+        await settle();
+        fire(buttonByLabel('更换'), 'onClick');
+        await settle();
+        const token = requireElement('input[type="password"]') as HTMLInputElement;
+        fire(token, 'onInput', {target: {value: 'draft-before-change'}});
+        const url = requireElement('input[type="url"]');
+        fire(url, 'onChange', {target: {value: HOST.toUpperCase() + '/'}});
+        await settle();
+        expect(token.value).toBe('draft-before-change');
+        expect(store.patches).not.toHaveBeenCalled();
+        fire(url, 'onChange', {target: {value: 'https://new.example'}});
+        await flushAsyncWork();
+        emitConfig({...store.config, wordSourceApiUrl: 'https://new.example', token: {}});
+        await settle();
+        expect((requireElement('input[type="password"]') as HTMLInputElement).value).toBe('');
+        expect(store.patches).toHaveBeenCalledExactlyOnceWith({wordSourceApiUrl: 'https://new.example'}, expect.anything());
+        fire(requireElement('input[type="password"]'), 'onInput', {target: {value: 'another-draft'}});
+        emitConfig({...store.config, wordSourceApiUrl: 'https://new.example:9443', token: {}});
+        await settle();
+        expect((requireElement('input[type="password"]') as HTMLInputElement).value).toBe('');
+        fire(buttonByLabel('保存'), 'onClick');
+        expect(store.patches).toHaveBeenCalledOnce();
+    });
+
     it('令牌只写入不回显：掩码展示、显式更换后才出现输入框、点保存才落库', async () => {
         await mountPanel();
         fire(byClass('fr-ws-conn-head'), 'onClick');

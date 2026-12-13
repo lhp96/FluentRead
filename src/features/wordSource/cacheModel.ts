@@ -1,7 +1,7 @@
 /**
  * @file src/features/wordSource/cacheModel.ts
  * 文件职责：定义生词高亮（词源同步）在 chrome.storage.local 的缓存、同步状态与请求日志三份记录的形状、默认值与纯转换。
- * 主要内容：缓存 {fetchedAt, words}；状态 {lastSuccessAt, lastManualAt, 单飞锁, verifiedHost, lastError, cooldownUntil}；
+ * 主要内容：缓存 {fetchedAt, words}；状态 {lastSuccessAt, lastManualAt, 单飞锁(含在途配置身份), verifiedHost, lastError, cooldownUntil}；
  * 请求日志环形缓冲（保留最近 100 条，字段白名单：枚举短码 + 统计数字 + host，绝不携带 token/完整 URL/响应体）。
  * 模块边界：core 级纯函数，不读写存储、不发起请求；持久化由后台运行时的端口注入完成。
  */
@@ -30,6 +30,10 @@ export interface WordSourceStateRecord {
     lastManualAt: number;
     lastRequestStartedAt: number;
     lastRequestRunId: string;
+    /** 在途请求绑定的主机 origin：与令牌指纹一起判定落盘锁是否属于当前配置；旧记录没有此字段。 */
+    lastRequestHost?: string;
+    /** 在途请求所用令牌的指纹：换地址或换令牌后旧锁不再挡住新配置的请求。 */
+    lastRequestTokenFingerprint?: string;
     /** 已通过测试连接的主机 origin；换主机必须重新测试。 */
     verifiedHost: string;
     /** 通过验证时的令牌指纹：令牌变更后旧验证自动失效，必须重新测试。 */
@@ -85,6 +89,9 @@ export function parseWordSourceStateRecord(value: unknown): WordSourceStateRecor
         lastManualAt: isFiniteInteger(record.lastManualAt) ? record.lastManualAt : 0,
         lastRequestStartedAt: isFiniteInteger(record.lastRequestStartedAt) ? record.lastRequestStartedAt : 0,
         lastRequestRunId: typeof record.lastRequestRunId === 'string' ? record.lastRequestRunId : '',
+        lastRequestHost: typeof record.lastRequestHost === 'string' ? record.lastRequestHost : undefined,
+        lastRequestTokenFingerprint: typeof record.lastRequestTokenFingerprint === 'string'
+            ? record.lastRequestTokenFingerprint : undefined,
         verifiedHost: typeof record.verifiedHost === 'string' ? record.verifiedHost : '',
         tokenFingerprint: typeof record.tokenFingerprint === 'string' ? record.tokenFingerprint : undefined,
         lastErrorCode: isWordSourceErrorCode(record.lastErrorCode) ? record.lastErrorCode : undefined,

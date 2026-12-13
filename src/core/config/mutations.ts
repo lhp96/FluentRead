@@ -29,6 +29,7 @@ const DESTINATION_BINDING_FIELDS = new Set<string>([
     'documentCustomModel',
     'featureModels',
     'customOpenAIProviders',
+    'wordSourceApiUrl',
 ]);
 
 export function isConfigObject(value: unknown): value is Record<string, unknown> {

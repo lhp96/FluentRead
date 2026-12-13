@@ -43,6 +43,29 @@ export function unmountLazyWordSourceHighlight(): void {
     loadedWordSourceHighlight?.unmountWordSourceHighlight();
 }
 
+const HIGHLIGHT_MOUNT_RETRY_MS = [250, 1000] as const;
+
+/** 首段成功后可能再无进度通知。重试归本次译文所有，旧请求迟到时不能打扰下一次翻译。 */
+function startWordSourceHighlight(ctx: ContentScriptContext, signal: AbortSignal): () => void {
+    let stopped = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    function attempt(index: number): void {
+        if (ctx.isInvalid) return;
+        void mountLazyWordSourceHighlight(ctx, signal).catch(error => {
+            if (stopped) return;
+            console.error('[FluentRead] 生词高亮挂载失败', error);
+            const delay = HIGHLIGHT_MOUNT_RETRY_MS[index];
+            if (delay !== undefined) retryTimer = setTimeout(() => attempt(index + 1), delay);
+        });
+    }
+    attempt(0);
+    return () => {
+        stopped = true;
+        clearTimeout(retryTimer);
+        unmountLazyWordSourceHighlight();
+    };
+}
+
 /** 首段译文出现后才扫描。全文会话可能只发现离屏内容、翻译失败，或在恢复原文前仍有请求在途。 */
 function createWordSourceHighlightFeature(config: Config, capabilities: BrowserCapabilities): ContentFeatureDefinition {
     let dispose: (() => void) | undefined;
@@ -51,22 +74,20 @@ function createWordSourceHighlightFeature(config: Config, capabilities: BrowserC
         isEnabled: () => capabilities.browser !== 'userscript' && config.on && config.wordSourceHighlightEnabled === true
             && !browser.extension.inIncognitoContext,
         mount({ctx, signal}) {
-            let highlighting = false;
+            let stopHighlight: (() => void) | undefined;
             const stop = subscribeFullPageTranslationProgress(({active, completed}) => {
-                // 增量翻译会频繁发布进度，只有从零到有或最后一段消失时才需要切换扫描器。
-                const visible = active && Boolean(completed);
-                if (visible === highlighting) return;
-                highlighting = visible;
-                if (!visible) return unmountLazyWordSourceHighlight();
-                void mountLazyWordSourceHighlight(ctx, signal).catch(error => {
-                    console.error('[FluentRead] 生词高亮挂载失败', error);
-                });
+                if (active && completed) {
+                    stopHighlight ??= startWordSourceHighlight(ctx, signal);
+                } else {
+                    stopHighlight?.();
+                    stopHighlight = undefined;
+                }
             });
             const cleanup = () => {
                 stop();
                 signal.removeEventListener('abort', cleanup);
                 dispose = undefined;
-                if (highlighting) unmountLazyWordSourceHighlight();
+                stopHighlight?.();
             };
             dispose = cleanup;
             signal.addEventListener('abort', cleanup, {once: true});

@@ -173,7 +173,7 @@
 </template>
 
 <script setup lang="ts">
-import {computed, onMounted, onUnmounted, reactive, ref} from 'vue';
+import {computed, onMounted, onUnmounted, reactive, ref, watch} from 'vue';
 import browser from 'webextension-polyfill';
 import {requestConfigPatch, subscribeConfig} from '@/src/services/config/store';
 import {useUiI18n} from '@/src/ui/i18n';
@@ -287,6 +287,8 @@ const actionsLocked = computed(() => busy.value || testing.value || refreshing.v
 const hasToken = computed(() => (runtime.token?.['wordSource'] ?? '') !== '');
 const tokenInputVisible = computed(() => tokenEditing.value || !hasToken.value);
 const tokenSaveDisabled = computed(() => busy.value || tokenDraft.value.trim() === '');
+// 草稿还没进入配置层。无论本页修改还是其他窗口推送，都不能把旧地址下输入的令牌带到新地址。
+watch(() => normalizeWordSourceApiUrl(runtime.wordSourceApiUrl), cancelTokenEdit, {flush: 'sync'});
 const verified = computed(() => {
     const host = stateRecord.value.verifiedHost;
     return host !== '' && host === normalizeWordSourceApiUrl(runtime.wordSourceApiUrl);
@@ -536,10 +538,6 @@ function saveApiUrl(): void {
     const next = apiUrlDraft.value.trim();
     const normalized = normalizeWordSourceApiUrl(next);
     const saved = normalizeWordSourceApiUrl(runtime.wordSourceApiUrl);
-    if (next === saved) {
-        apiUrlNotice.value = false;
-        return;
-    }
     // 地址只经 normalizeWordSourceApiUrl 归一化后落库：空串表示清空，其余必须是可用的 https origin。
     if (next !== '' && normalized === '') {
         apiUrlNotice.value = true;
@@ -547,6 +545,8 @@ function saveApiUrl(): void {
         return;
     }
     apiUrlNotice.value = false;
+    apiUrlDraft.value = normalized;
+    if (normalized === saved) return;
     void patch({wordSourceApiUrl: normalized});
 }
 

@@ -4,6 +4,12 @@
  * 主要内容：GET {origin}/api/sync/words + Bearer token；响应整体拒绝式校验（形状/枚举/键名/数量上限）；
  * 有界流式读取与超时防灌；实例内 + 落盘两层单飞；429 读 Retry-After 落盘冷却期且冷却内自动路径不重试；
  * 401 绝不自动重试（避免加速触发服务端拉黑）；失败保留旧缓存只更新 lastError；
+ * 每次请求带配置身份（地址 + 令牌 + 总开关）：返回时复核当前身份，在途切换后旧配置的迟到成功/失败一律丢弃，
+ * 只释放本次请求自己的锁，不覆盖新配置的缓存、验证或 401 状态；同一身份共享一条在途请求，不同身份可另起一条；
+ * 单飞资格只保留到状态结算完成，日志与广播再慢也不让切回原配置后的新调用复用旧结果（清理按 runId 核对归属）；
+ * 加锁、结算、解锁的状态读改写走同一条串行队列（网络请求仍可并行），结算前在队列内重读最新状态与当前身份，
+ * 读取失败时不落盘、不拿过期快照覆盖别人的新状态；日志读写移到状态提交之外，慢或失败都不会让旧结论晚落盘；
+ * 告警只记录错误类型，绝不输出可能夹带地址或响应片段的错误消息。
  * 成功时词表与验证状态经同一个 writeSnapshot 端口一次写入，绝不留下「B 的词表 + A 的验证」这种半套快照。
  * 模块边界：网络、存储、广播与随机源全部由端口注入；本文件不触碰浏览器 API，可在测试中全量模拟。
  */
@@ -41,6 +47,31 @@ export interface WordSourceSyncPorts {
     writeLog(entries: WordSourceLogEntry[]): Promise<void>;
     broadcastChanged(): Promise<void>;
     warn(message: string): void;
+}
+
+/** 一次请求绑定的配置身份：地址、令牌或总开关任一在途变化，迟到的响应就不再属于当前配置。 */
+interface WordSourceRequestIdentity {
+    origin: string;
+    token: string;
+    enabled: boolean;
+}
+
+/** 网络请求阶段的结果描述：先取数、后结算，保证成功与失败都只在同一处决定是否允许落盘。 */
+type WordSourceAttempt =
+    | {kind: 'ok'; words: Map<string, number>; durationMs: number}
+    | {kind: 'failed'; errorCode: WordSourceErrorCode; status?: number; durationMs: number; retryAfterMs?: number};
+
+/** 一次结算的产出：状态已在串行区内落盘；日志与广播由调用方在队列外补做，避免日志慢读拖住状态提交。 */
+interface WordSourceCommit {
+    outcome: WordSourceOutcome;
+    log?: WordSourceLogEntry;
+    broadcast: boolean;
+}
+
+/** 单飞表条目：runId 用于结算清理时核对归属，结算完成即移除，日志与广播不再占用单飞资格。 */
+interface WordSourceInFlight {
+    runId: string;
+    promise: Promise<WordSourceOutcome>;
 }
 
 /** 响应恰为 {words:[{name,state}]}；任一项非法整体拒绝，绝不静默丢弃坏项。 */
@@ -153,151 +184,288 @@ export function shouldAutoSync(inputs: {
     return now - cache.fetchedAt >= WORD_SOURCE_AUTO_SYNC_INTERVAL_MS;
 }
 
+/** 请求身份一致才允许落盘：地址、令牌、总开关任一变化都说明响应属于旧口径。 */
+function sameRequestIdentity(left: WordSourceRequestIdentity, right: WordSourceRequestIdentity): boolean {
+    return left.origin === right.origin && left.token === right.token && left.enabled === right.enabled;
+}
+
+/**
+ * 落盘锁是否属于当前配置：记录了身份的锁只在地址与令牌都一致时才算「同配置在途」；
+ * 升级前的旧记录没有身份字段，按一致处理，避免升级瞬间重复取数。
+ */
+function lockHeldForConfig(state: WordSourceStateRecord, identity: WordSourceRequestIdentity): boolean {
+    if (state.lastRequestHost === undefined) return true;
+    return state.lastRequestHost === identity.origin
+        && state.lastRequestTokenFingerprint === fingerprintToken(identity.token);
+}
+
+/** 清空单飞锁；锁上的配置身份字段只在锁有效时才有意义，一并移除。 */
+function withoutLock(state: WordSourceStateRecord): WordSourceStateRecord {
+    const next = {...state, lastRequestStartedAt: 0, lastRequestRunId: ''};
+    delete next.lastRequestHost;
+    delete next.lastRequestTokenFingerprint;
+    return next;
+}
+
 export function createWordSourceSync(ports: WordSourceSyncPorts) {
-    let inFlight: Promise<WordSourceOutcome> | undefined;
+    /**
+     * 同一份配置只共享一次在途请求；不同配置可以并行，谁先结算谁按当前配置复核落盘。
+     * 条目只活到状态结算完成：日志与广播在结算后补做，不再让后来的调用复用已结算的旧结果。
+     */
+    const inFlight = new Map<string, WordSourceInFlight>();
+    /** 状态读改写串行链：加锁、结算、解锁互不交错；网络请求在队列外并行。 */
+    let stateQueue: Promise<void> = Promise.resolve();
+    /** 日志是独立旁路但仍是读改写：单独排队避免并行配置同步互相覆盖环形缓冲。 */
+    let logQueue: Promise<void> = Promise.resolve();
 
     const loadState = async (): Promise<WordSourceStateRecord> => parseWordSourceStateRecord(await ports.readState());
 
-    async function recordFailure(source: WordSourceRequestSource, state: WordSourceStateRecord,
-        errorCode: WordSourceErrorCode, status: number | undefined, host: string, durationMs: number): Promise<WordSourceOutcome> {
-        const now = ports.now();
-        let cooldownUntil: number | undefined;
-        if (errorCode === 'rate-limit') {
-            // 缺省冷却 30 分钟；若响应带 Retry-After，响应处理会紧随其后用 extendCooldown 覆盖。
-            cooldownUntil = now + WORD_SOURCE_DEFAULT_COOLDOWN_MS;
-        }
-        const next: WordSourceStateRecord = {
-            ...state,
-            lastRequestStartedAt: 0,
-            lastRequestRunId: '',
-            lastErrorCode: errorCode,
-            lastErrorStatus: status,
-            lastErrorAt: now,
-            ...(cooldownUntil !== undefined ? {cooldownUntil} : {}),
-        };
-        const log = appendWordSourceLogEntry(await ports.readLog(),
-            {time: now, source, ok: false, ...(status !== undefined ? {status} : {}), errorCode, host, durationMs});
-        try {
-            await ports.writeState(next);
-        } catch (error) {
-            ports.warn(`[FluentRead] 词源同步状态写入失败：${String(error)}`);
-        }
-        try {
-            // 状态写失败不能连带丢掉失败日志：排查仍需要一个时间点。
-            await ports.writeLog(log);
-        } catch (error) {
-            ports.warn(`[FluentRead] 词源同步日志写入失败：${String(error)}`);
-        }
-        return {kind: 'failed', errorCode, ...(status !== undefined ? {status} : {}), ...(cooldownUntil !== undefined ? {nextAt: cooldownUntil} : {})};
+    /**
+     * 串行执行状态读改写。前一个任务无论成败都会释放队列，队首异常不会卡死后续请求；
+     * 队列内任务只做存储读写与身份比较，绝不读日志、发请求或广播。
+     */
+    function withStateLock<T>(task: () => Promise<T>): Promise<T> {
+        const previous = stateQueue;
+        let release!: () => void;
+        stateQueue = new Promise<void>(resolve => {release = resolve;});
+        return previous.then(task).finally(() => {release();});
     }
 
-    async function recordSuccess(source: WordSourceRequestSource, state: WordSourceStateRecord, origin: string,
-        token: string, words: Map<string, number>, durationMs: number): Promise<WordSourceOutcome> {
-        const now = ports.now();
-        const wordRecord: Record<string, number> = {};
-        for (const [name, stateValue] of words) setOwnProperty(wordRecord, name, stateValue);
-        const next: WordSourceStateRecord = {
-            ...state,
-            lastSuccessAt: now,
-            ...(source === 'auto' ? {} : {lastManualAt: now}),
-            lastRequestStartedAt: 0,
-            lastRequestRunId: '',
-            verifiedHost: origin,
-            tokenFingerprint: fingerprintToken(token),
-            lastErrorCode: undefined,
-            lastErrorStatus: undefined,
-            lastErrorAt: undefined,
-            cooldownUntil: undefined,
+    /** 当前配置身份：地址与令牌决定数据属于谁，总开关决定自动/手动路径是否还该把结果落盘。 */
+    async function readIdentity(): Promise<WordSourceRequestIdentity> {
+        const settings = await ports.settings();
+        return {
+            origin: normalizeWordSourceApiUrl(settings.apiUrl),
+            token: (await ports.token()).trim(),
+            enabled: settings.enabled,
         };
-        const log = appendWordSourceLogEntry(await ports.readLog(),
-            {time: now, source, ok: true, host: origin, durationMs, wordCount: words.size});
-        try {
-            // 词表与验证状态同一次写入：任一部分失败都不会把新词表留在旧验证下。
-            await ports.writeSnapshot({fetchedAt: now, words: wordRecord}, next);
-            await ports.writeLog(log);
-        } catch (error) {
-            ports.warn(`[FluentRead] 词源快照写入失败：${String(error)}`);
-            return {kind: 'failed', errorCode: 'network'};
-        }
-        try { await ports.broadcastChanged(); } catch { /* 广播失败不影响同步结果，页面还有 storage.onChanged 兜底 */ }
-        return {kind: 'ok', wordCount: words.size};
     }
 
-    async function runRequest(source: WordSourceRequestSource, origin: string, token: string): Promise<WordSourceOutcome> {
-        const startedAt = ports.now();
-        const state = await loadState();
-        const runId = ports.randomId();
+    /** 与身份绑定的单飞键：换地址/令牌/总开关后可以另起一条，不必等旧请求超时。 */
+    function requestKey(identity: WordSourceRequestIdentity): string {
+        return `${identity.origin}\u0000${identity.enabled ? '1' : '0'}\u0000${identity.token}`;
+    }
+
+    /** 告警只记录错误类型：错误消息可能夹带地址或响应片段，绝不能进告警。 */
+    function errorKind(error: unknown): string {
+        return error instanceof Error ? error.name : typeof error;
+    }
+
+    /** 日志是旁路：排队保全环形缓冲，读写慢或失败都不拖住同步结果、广播与解锁。 */
+    function appendLog(entry: WordSourceLogEntry): void {
+        logQueue = logQueue.then(async () => {
+            try {
+                await ports.writeLog(appendWordSourceLogEntry(await ports.readLog(), entry));
+            } catch (error) {
+                ports.warn(`[FluentRead] 词源同步日志读写失败（${errorKind(error)}）`);
+            }
+        });
+        // 队列只串行化读改写；即使告警端口自身异常，也不能卡住后续日志。
+        logQueue = logQueue.then(() => undefined, () => undefined);
+    }
+
+    /** 结算写失败时按已读到的状态补一次解锁；状态已归别的请求时保持不动。 */
+    async function forceReleaseLock(state: WordSourceStateRecord, runId: string): Promise<void> {
+        if (state.lastRequestRunId !== runId) return;
         try {
-            await ports.writeState({...state, lastRequestStartedAt: startedAt, lastRequestRunId: runId});
+            await ports.writeState(withoutLock(state));
         } catch (error) {
-            // 锁写不进存储就不发请求：否则重启后无法判定上次请求是否仍在途，可能重复取数。
-            ports.warn(`[FluentRead] 词源同步锁写入失败：${String(error)}`);
-            return {kind: 'failed', errorCode: 'network'};
+            ports.warn(`[FluentRead] 词源同步锁释放失败（${errorKind(error)}）`);
         }
+    }
+
+    /** 入队写锁：状态在队列内重读，锁不会把旧快照里的结论带回去。 */
+    function acquireLock(identity: WordSourceRequestIdentity, runId: string, startedAt: number): Promise<boolean> {
+        return withStateLock(async () => {
+            try {
+                const state = await loadState();
+                await ports.writeState({
+                    ...state,
+                    lastRequestStartedAt: startedAt,
+                    lastRequestRunId: runId,
+                    lastRequestHost: identity.origin,
+                    lastRequestTokenFingerprint: fingerprintToken(identity.token),
+                });
+                return true;
+            } catch (error) {
+                ports.warn(`[FluentRead] 词源同步锁写入失败（${errorKind(error)}）`);
+                return false;
+            }
+        });
+    }
+
+    /** 旧配置的迟到结论不写任何字段；按当前配置给出「重新发起一次会得到什么」的拒绝原因。 */
+    function supersededOutcome(source: WordSourceRequestSource, identity: WordSourceRequestIdentity): WordSourceOutcome {
+        if (!identity.origin || !identity.token) return {kind: 'skipped', reason: 'unconfigured'};
+        if (!identity.enabled && source !== 'test') return {kind: 'skipped', reason: 'disabled'};
+        return {kind: 'skipped', reason: 'host-unverified'};
+    }
+
+    /**
+     * 在串行区内结算：先重读最新状态，再复核当前身份，最后写入。
+     * 读状态放在身份复核之前：读取被挂起期间的切换，恢复后在落盘前仍能看到。
+     * 读不到状态就不写任何字段，绝不用过期快照覆盖别人的新状态；日志与广播由调用方在队列外补做。
+     */
+    function commitAttempt(source: WordSourceRequestSource, identity: WordSourceRequestIdentity,
+        runId: string, attempt: WordSourceAttempt): Promise<WordSourceCommit> {
+        return withStateLock(async () => {
+            let state: WordSourceStateRecord;
+            try {
+                state = await loadState();
+            } catch (error) {
+                ports.warn(`[FluentRead] 词源同步状态读取失败（${errorKind(error)}）`);
+                return {outcome: {kind: 'failed', errorCode: 'network'}, broadcast: false};
+            }
+            const current = await readIdentity();
+            if (!sameRequestIdentity(identity, current)) {
+                // 在途切换地址/令牌/总开关：迟到的成功或失败都不落盘，只清自己的锁。
+                await forceReleaseLock(state, runId);
+                return {outcome: supersededOutcome(source, current), broadcast: false};
+            }
+            // 只清本请求的锁；盘上锁已归别的请求时原样保留，避免把别人的在途标记抹掉。
+            const base = state.lastRequestRunId === runId ? withoutLock(state) : state;
+            const now = ports.now();
+            if (attempt.kind === 'ok') {
+                const wordRecord: Record<string, number> = {};
+                for (const [name, stateValue] of attempt.words) setOwnProperty(wordRecord, name, stateValue);
+                const next: WordSourceStateRecord = {
+                    ...base,
+                    lastSuccessAt: now,
+                    ...(source === 'auto' ? {} : {lastManualAt: now}),
+                    verifiedHost: identity.origin,
+                    tokenFingerprint: fingerprintToken(identity.token),
+                    lastErrorCode: undefined,
+                    lastErrorStatus: undefined,
+                    lastErrorAt: undefined,
+                    cooldownUntil: undefined,
+                };
+                try {
+                    // 词表与验证状态同一次写入：任一部分失败都不会把新词表留在旧验证下。
+                    await ports.writeSnapshot({fetchedAt: now, words: wordRecord}, next);
+                } catch (error) {
+                    ports.warn(`[FluentRead] 词源快照写入失败（${errorKind(error)}）`);
+                    // 快照没写成时盘上还留着本请求的锁：按 runId 条件释放，别让失败把新配置挡在窗口外。
+                    await forceReleaseLock(state, runId);
+                    return {outcome: {kind: 'failed', errorCode: 'network'}, broadcast: false};
+                }
+                return {
+                    outcome: {kind: 'ok', wordCount: attempt.words.size},
+                    log: {time: now, source, ok: true, host: identity.origin, durationMs: attempt.durationMs, wordCount: attempt.words.size},
+                    broadcast: true,
+                };
+            }
+            let cooldownUntil: number | undefined;
+            if (attempt.errorCode === 'rate-limit') {
+                // 缺省冷却 30 分钟；带 Retry-After 时夹取到 [60s, 24h]；一次写入，避免中间窗口被别的配置读走。
+                const cooldownMs = attempt.retryAfterMs === undefined
+                    ? WORD_SOURCE_DEFAULT_COOLDOWN_MS
+                    : Math.min(Math.max(attempt.retryAfterMs, 60_000), 24 * 60 * 60 * 1000);
+                cooldownUntil = now + cooldownMs;
+            }
+            const next: WordSourceStateRecord = {
+                ...base,
+                lastErrorCode: attempt.errorCode,
+                lastErrorStatus: attempt.status,
+                lastErrorAt: now,
+                ...(cooldownUntil !== undefined ? {cooldownUntil} : {}),
+            };
+            try {
+                await ports.writeState(next);
+            } catch (error) {
+                ports.warn(`[FluentRead] 词源同步状态写入失败（${errorKind(error)}）`);
+                // 失败状态短暂写不进时补一次解锁，让用户能立即重试而不是被旧锁拦 3 分钟。
+                await forceReleaseLock(state, runId);
+            }
+            return {
+                outcome: {kind: 'failed', errorCode: attempt.errorCode,
+                    ...(attempt.status !== undefined ? {status: attempt.status} : {}),
+                    ...(cooldownUntil !== undefined ? {nextAt: cooldownUntil} : {})},
+                log: {time: now, source, ok: false, ...(attempt.status !== undefined ? {status: attempt.status} : {}),
+                    errorCode: attempt.errorCode, host: identity.origin, durationMs: attempt.durationMs},
+                broadcast: false,
+            };
+        });
+    }
+
+    /** 发请求并把所有失败收敛成描述对象：不写状态、不读日志，让结算点只有一处、异常不会二次结算。 */
+    async function performRequest(identity: WordSourceRequestIdentity, startedAt: number): Promise<WordSourceAttempt> {
+        const elapsed = (): number => ports.now() - startedAt;
         try {
-            const response = await ports.fetch(origin + WORD_SOURCE_SYNC_PATH, {
+            const response = await ports.fetch(identity.origin + WORD_SOURCE_SYNC_PATH, {
                 method: 'GET',
                 credentials: 'omit',
                 redirect: 'error',
                 cache: 'no-store',
                 referrerPolicy: 'no-referrer',
-                headers: {Accept: 'application/json', Authorization: `Bearer ${token}`},
+                headers: {Accept: 'application/json', Authorization: `Bearer ${identity.token}`},
                 signal: AbortSignal.timeout(WORD_SOURCE_DOWNLOAD_TIMEOUT_MS),
             });
             if (!response.ok || response.redirected) {
                 const status = response.status;
                 try { await response.body?.cancel(); } catch { /* 非成功响应的读取流取消也允许失败 */ }
-                if (status === 401) return recordFailure(source, state, 'auth', status, origin, ports.now() - startedAt);
+                if (status === 401) return {kind: 'failed', errorCode: 'auth', status, durationMs: elapsed()};
                 if (status === 429) {
-                    const outcome = await recordFailure(source, state, 'rate-limit', status, origin, ports.now() - startedAt);
                     const retryAfter = Number(response.headers.get('retry-after'));
-                    if (Number.isFinite(retryAfter) && retryAfter > 0) await extendCooldown(retryAfter * 1000);
-                    return outcome;
+                    return {
+                        kind: 'failed', errorCode: 'rate-limit', status, durationMs: elapsed(),
+                        ...(Number.isFinite(retryAfter) && retryAfter > 0 ? {retryAfterMs: retryAfter * 1000} : {}),
+                    };
                 }
-                return recordFailure(source, state, 'network', status, origin, ports.now() - startedAt);
+                return {kind: 'failed', errorCode: 'network', status, durationMs: elapsed()};
             }
             const text = await readBoundedBody(response);
-            if (text === null) return recordFailure(source, state, 'network', response.status, origin, ports.now() - startedAt);
+            if (text === null) return {kind: 'failed', errorCode: 'network', status: response.status, durationMs: elapsed()};
             let payload: unknown;
             try {
                 payload = JSON.parse(text);
             } catch {
-                return recordFailure(source, state, 'parse', response.status, origin, ports.now() - startedAt);
+                return {kind: 'failed', errorCode: 'parse', status: response.status, durationMs: elapsed()};
             }
-            let words: Map<string, number>;
             try {
-                words = validateWordSourceResponse(payload);
+                return {kind: 'ok', words: validateWordSourceResponse(payload), durationMs: elapsed()};
             } catch (error) {
                 // validateWordSourceResponse 的整体拒绝契约：只抛 WordSourceValidationError。
                 const validationError = error as WordSourceValidationError;
-                return recordFailure(source, state, validationError.errorCode,
-                    response.status, origin, ports.now() - startedAt);
+                return {kind: 'failed', errorCode: validationError.errorCode, status: response.status, durationMs: elapsed()};
             }
-            return await recordSuccess(source, state, origin, token, words, ports.now() - startedAt);
         } catch (error) {
             const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
-            return recordFailure(source, state, timedOut ? 'timeout' : 'network', undefined, origin, ports.now() - startedAt);
+            return {kind: 'failed', errorCode: timedOut ? 'timeout' : 'network', durationMs: elapsed()};
         }
     }
 
-    async function extendCooldown(ms: number): Promise<void> {
-        const now = ports.now();
-        const state = await loadState();
-        const until = now + Math.min(Math.max(ms, 60_000), 24 * 60 * 60 * 1000);
-        try { await ports.writeState({...state, cooldownUntil: until}); } catch { /* 冷却期写入失败可容忍：下次响应仍会再次尝试冷却 */ }
+    async function runRequest(source: WordSourceRequestSource, identity: WordSourceRequestIdentity,
+        runId: string, releaseInFlight: () => void): Promise<WordSourceOutcome> {
+        const startedAt = ports.now();
+        let commit: WordSourceCommit;
+        try {
+            // 锁写不进存储就不发请求：否则重启后无法判定上次请求是否仍在途，可能重复取数。
+            if (!await acquireLock(identity, runId, startedAt)) return {kind: 'failed', errorCode: 'network'};
+            const attempt = await performRequest(identity, startedAt);
+            commit = await commitAttempt(source, identity, runId, attempt);
+            // 状态结算完成的这一刻就交还单飞资格：日志与广播再慢，同配置的新调用也要重新取数。
+            releaseInFlight();
+        } finally {
+            // 早退或异常同样要交还；释放按请求归属判断，重复调用是幂等空操作，不会误删新请求。
+            releaseInFlight();
+        }
+        // 状态已串行提交；日志与广播在队列外补做，任何异常都只告警，不改写同步结论。
+        if (commit.log) appendLog(commit.log);
+        if (commit.broadcast) {
+            try { await ports.broadcastChanged(); } catch { /* 广播失败不影响同步结果，页面还有 storage.onChanged 兜底 */ }
+        }
+        return commit.outcome;
     }
 
     async function runSync(source: WordSourceRequestSource): Promise<WordSourceOutcome> {
         const now = ports.now();
-        const settings = await ports.settings();
-        const origin = normalizeWordSourceApiUrl(settings.apiUrl);
-        const token = (await ports.token()).trim();
-        if (!origin || !token) return {kind: 'skipped', reason: 'unconfigured'};
+        const identity = await readIdentity();
+        if (!identity.origin || !identity.token) return {kind: 'skipped', reason: 'unconfigured'};
         const state = await loadState();
         if (source !== 'test') {
             // 总开关关闭即静止：手动刷新同样不发请求；测试连接豁免，便于配置前先试连。
-            if (!settings.enabled) return {kind: 'skipped', reason: 'disabled'};
-            if (state.verifiedHost !== origin || state.tokenFingerprint !== fingerprintToken(token)) {
+            if (!identity.enabled) return {kind: 'skipped', reason: 'disabled'};
+            if (state.verifiedHost !== identity.origin || state.tokenFingerprint !== fingerprintToken(identity.token)) {
                 return {kind: 'skipped', reason: 'host-unverified'};
             }
             if (state.cooldownUntil !== undefined && state.cooldownUntil > now) {
@@ -307,17 +475,22 @@ export function createWordSourceSync(ports: WordSourceSyncPorts) {
                 return {kind: 'skipped', reason: 'too-soon', nextAt: state.lastSuccessAt + WORD_SOURCE_MANUAL_INTERVAL_MS};
             }
         }
-        if (state.lastRequestStartedAt > 0 && now - state.lastRequestStartedAt < WORD_SOURCE_LOCK_WINDOW_MS) {
-            return {kind: 'skipped', reason: 'in-flight'};
-        }
-        if (inFlight) return inFlight;
-        const request = runRequest(source, origin, token)
-            .finally(() => { inFlight = undefined; });
-        inFlight = request;
+        // 落盘锁只拦同一份配置：旧配置的在途请求不让新配置白等一个超时窗口。
+        const locked = state.lastRequestStartedAt > 0 && now - state.lastRequestStartedAt < WORD_SOURCE_LOCK_WINDOW_MS;
+        if (locked && lockHeldForConfig(state, identity)) return {kind: 'skipped', reason: 'in-flight'};
+        const key = requestKey(identity);
+        const pending = inFlight.get(key);
+        if (pending) return pending.promise;
+        const runId = ports.randomId();
+        const request = runRequest(source, identity, runId, () => {
+            // 只清理自己的条目：期间若新请求已登记同一个 key，旧请求的收尾不能把它删掉。
+            if (inFlight.get(key)?.runId === runId) inFlight.delete(key);
+        });
+        inFlight.set(key, {runId, promise: request});
         return request;
     }
 
-    return {runSync, inFlightBusy: () => inFlight !== undefined};
+    return {runSync, inFlightBusy: () => inFlight.size > 0};
 }
 
 /** 令牌指纹只用于「变了没有」的判定，不是安全凭证：FNV-1a 32 位足够区分换 token。 */
