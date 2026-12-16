@@ -446,6 +446,8 @@
       "tests/languageScripts.test.ts",
       "tests/languageStatistical.test.ts",
       "tests/languageIdentification.test.ts",
+      "tests/unknownEnglishSkip.test.ts",
+      "tests/languageSkipRetry.test.ts",
       "tests/shareCardCore.test.ts",
       "tests/shareCardRender.test.ts",
       "tests/shareCardRuntime.test.ts",

@@ -1,6 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {parseHTML} from 'linkedom';
 import type {CompositeTranslationProvider} from '@/src/core/config/compositeTranslation';
+import pageStyles from '@/src/app/content/page.css?inline';
 
 const mocks = vi.hoisted(() => ({
   config: {animations: true, translationLoadingStyle: 'minimal', service: 'deepseek', customOpenAIProviders: [] as Array<{
@@ -19,7 +20,9 @@ vi.mock('@/src/core/config/catalog', () => ({
 vi.mock('@/src/features/page-notice/public', () => ({showPageNotice: mocks.showPageNotice}));
 
 import {
+  clearLanguageSkipRetryTip,
   insertFailedTip,
+  insertLanguageSkipRetryTip,
   insertLoadingSpinner,
 } from '@/src/features/full-page-translation/ui/translationIndicators';
 import {
@@ -321,4 +324,78 @@ describe('全文翻译节点状态指示', () => {
     expect(staticSpinner.getAttribute('data-fr-motion')).toBe('static');
     expect(staticSpinner.classList.contains('static')).toBe(false);
   });
+});
+
+describe('unknown 英语跳过的单键重试控件', () => {
+  it('只创建一个重试按钮，不带错误原因，也不把宿主标成失败', () => {
+    const target = document.getElementById('target')!;
+    const retry = vi.fn(() => true);
+    const wrapper = insertLanguageSkipRetryTip(target, retry);
+    expect(wrapper.hasAttribute('data-fr-language-skip-retry')).toBe(true);
+    expect(wrapper.querySelectorAll('.fluent-read-retry')).toHaveLength(1);
+    expect(wrapper.querySelector('.fluent-read-reason')).toBeNull();
+    expect(target.hasAttribute('data-fr-translation-failed')).toBe(false);
+    wrapper.querySelector<HTMLElement>('.fluent-read-retry')!.click();
+    expect(retry).toHaveBeenCalledOnce();
+    expect(wrapper.isConnected).toBe(false);
+  });
+
+  it('重试被拒绝时保留按钮，再次插入不会叠加旧按钮，清理会移除控件', () => {
+    const target = document.getElementById('target')!;
+    const retry = vi.fn(() => false);
+    const first = insertLanguageSkipRetryTip(target, retry);
+    first.querySelector<HTMLElement>('.fluent-read-retry')!.click();
+    expect(retry).toHaveBeenCalledOnce();
+    expect(first.isConnected).toBe(true);
+    insertLanguageSkipRetryTip(target, () => undefined);
+    expect(target.querySelectorAll('.fluent-read-retry-wrapper')).toHaveLength(1);
+    clearLanguageSkipRetryTip(target);
+    expect(target.querySelectorAll('.fluent-read-retry-wrapper')).toHaveLength(0);
+  });
+
+  it('重试按钮可键盘触发且链接内不创建嵌套的按钮语义', () => {
+    document.body.innerHTML = '<a id="target" href="https://example.com/destination">Read more</a>';
+    const target = document.getElementById('target')!;
+    const hostClick = vi.fn();
+    target.addEventListener('click', hostClick);
+    const retry = vi.fn();
+    const wrapper = insertLanguageSkipRetryTip(target, retry);
+    const action = wrapper.querySelector<HTMLElement>('.fluent-read-retry')!;
+    expect(action.getAttribute('role')).toBeNull();
+    const click = dispatchCancelableClick(action);
+    expect(click.defaultPrevented).toBe(true);
+    expect(hostClick).not.toHaveBeenCalled();
+    expect(retry).toHaveBeenCalledOnce();
+    expect(wrapper.isConnected).toBe(false);
+  });
+});
+
+describe('重试按钮尺寸与居中', () => {
+    const cssRule = (selector: string): string => {
+        const start = pageStyles.indexOf(`${selector} {`);
+        expect(start).toBeGreaterThanOrEqual(0);
+        return pageStyles.slice(start, pageStyles.indexOf('}', start));
+    };
+
+    it('单键与双键共用的 wrapper 垂直居中，按钮字体和高度有上限', () => {
+        const wrapperRule = cssRule('.fluent-read-retry-wrapper');
+        expect(wrapperRule).toContain('align-items: center !important;');
+        expect(wrapperRule).toContain('vertical-align: middle !important;');
+        expect(wrapperRule).toContain('font-size: clamp(12px, 0.88em, 14px) !important;');
+        const actionRule = cssRule('.fluent-read-failure-action');
+        expect(actionRule).toContain('box-sizing: border-box !important;');
+        expect(actionRule).toContain('max-height: 28px !important;');
+        expect(actionRule).toContain('font-size: 1em !important;');
+    });
+
+    it('单独重试和重试加错误原因都使用同一套受限控件样式', () => {
+        const single = document.getElementById('target')!;
+        expect(insertLanguageSkipRetryTip(single, vi.fn()).querySelectorAll('.fluent-read-failure-action')).toHaveLength(1);
+        single.replaceChildren();
+        const double = document.getElementById('target')!;
+        expect(insertFailedTip(double, 'quota exceeded', vi.fn()).querySelectorAll('.fluent-read-failure-action')).toHaveLength(2);
+        for (const selector of ['.fluent-read-retry', '.fluent-read-reason']) {
+            expect(double.querySelector(selector)?.classList.contains('fluent-read-failure-action')).toBe(true);
+        }
+    });
 });

@@ -869,6 +869,7 @@ export default defineConfig({
                 'src/features/full-page-translation/content/translationStability.ts',
                 'src/features/full-page-translation/content/translationRequest.ts',
                 'src/features/full-page-translation/content/requestCache.ts',
+                'src/features/full-page-translation/content/languageSkipRetry.ts',
                 'src/features/full-page-translation/content/inlineCodeProbe.ts',
                 'src/features/full-page-translation/content/slotExecution.ts',
                 'src/features/full-page-translation/content/batchQueue.ts',

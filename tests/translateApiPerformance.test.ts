@@ -50,6 +50,8 @@ vi.mock('@/src/core/language/detect', () => ({
   detectlang: () => 'eng',
   shouldSkipTranslationForTarget: () => false,
   shouldSkipChineseTargetParagraph: () => false,
+  shouldSkipUnknownEnglishForTarget: () => false,
+  shouldRetryUnknownChineseForTarget: () => false,
 }));
 vi.mock('@/src/core/config/catalog', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/src/core/config/catalog')>();

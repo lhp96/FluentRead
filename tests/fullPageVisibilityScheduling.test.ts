@@ -84,6 +84,8 @@ const runtime = vi.hoisted(() => ({
     ensureTranslationTruncationLayout: vi.fn(() => true),
     // 同目标语言判断的替身：整段候选、文本槽和标题共用同一个 detect 入口。
     clearlyTargetLanguage: vi.fn<(value: string, targetLanguage: string, excluded?: readonly string[]) => boolean>(() => false),
+    unknownEnglishSkip: vi.fn<(value: string, targetLanguage: string, excluded?: readonly string[]) => boolean>(() => false),
+    unknownChineseRetry: vi.fn<(value: string, targetLanguage: string, excluded?: readonly string[]) => boolean>(() => false),
     skipWithEvidence: vi.fn(async () => false),
 }));
 
@@ -128,6 +130,10 @@ vi.mock("@/src/core/language/detect", () => ({
         || (excluded.includes('zh-Hant') && origin.includes('這個')) || (excluded.includes('ja') && origin.includes('これは')),
     // 段落级中文目标跳过由专属用例直接控制；默认保持既有请求契约。
     shouldSkipChineseTargetParagraph: () => false,
+    shouldSkipUnknownEnglishForTarget: (origin: string, targetLanguage: string, excluded: readonly string[] = []) =>
+        runtime.unknownEnglishSkip(origin, targetLanguage, excluded),
+    shouldRetryUnknownChineseForTarget: (origin: string, targetLanguage: string, excluded: readonly string[] = []) =>
+        runtime.unknownChineseRetry(origin, targetLanguage, excluded),
 }));
 vi.mock("@/src/services/translation/client", () => ({
     translateText: async (origin: string, _context: string, options: Record<string, unknown>) => {
@@ -152,7 +158,8 @@ vi.mock("@/src/services/translation/queue", () => ({
     createTranslationQueueSession: () => ({}),
     cancelTranslationQueueSession: runtime.cancelQueue,
 }));
-vi.mock('@/src/features/full-page-translation/ui/translationIndicators', () => ({
+vi.mock('@/src/features/full-page-translation/ui/translationIndicators', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/src/features/full-page-translation/ui/translationIndicators')>(),
     insertLoadingSpinner: (node: HTMLElement) => {
         const spinner = node.ownerDocument.createElement("span");
         spinner.className = "fluent-read-loading";
@@ -604,6 +611,10 @@ describe("全文翻译可见性锚点", () => {
         runtime.ensureTranslationTruncationLayout.mockClear();
         runtime.clearlyTargetLanguage.mockReset();
         runtime.clearlyTargetLanguage.mockReturnValue(false);
+        runtime.unknownEnglishSkip.mockReset();
+        runtime.unknownEnglishSkip.mockReturnValue(false);
+        runtime.unknownChineseRetry.mockReset();
+        runtime.unknownChineseRetry.mockReturnValue(false);
         runtime.skipWithEvidence.mockReset().mockResolvedValue(false);
         TestIntersectionObserver.instances = [];
         TestMutationObserver.instances = [];
@@ -4160,6 +4171,121 @@ describe("全文翻译可见性锚点", () => {
         expect(runtime.requests.mock.calls.flat(2)).toEqual([english, english, english]);
         expect(getTranslationState(en)?.phase).toBe('translated');
         expect(ja.querySelector('[data-fr-translation-owned]')).toBeNull();
+    });
+
+    it('unknown 含超过 3 个汉字时只显示一个重试按钮，点击后强制翻译一次', async () => {
+        const actualDetect = await vi.importActual<typeof import('@/src/core/language/detect')>('@/src/core/language/detect');
+        runtime.unknownEnglishSkip.mockImplementation(actualDetect.shouldSkipUnknownEnglishForTarget);
+        runtime.unknownChineseRetry.mockImplementation(actualDetect.shouldRetryUnknownChineseForTarget);
+        runtime.config.from = 'auto';
+        runtime.config.to = 'en';
+        runtime.config.excludedLanguages = [];
+        runtime.config.useCache = false;
+        runtime.config.fullPageTranslationMode = 'all';
+        document.body.innerHTML = '<main><p id="unknown">查看更多</p></main>';
+        const paragraph = document.querySelector<HTMLElement>('#unknown')!;
+        setLayoutBox(paragraph, 600, 80);
+        runtime.candidates = [{element: paragraph, kind: 'content', reason: 'paragraph'}];
+
+        autoTranslateEnglishPage();
+        await finishScheduledWork();
+        expect(runtime.requests).not.toHaveBeenCalled();
+        const wrapper = paragraph.querySelector<HTMLElement>('.fluent-read-retry-wrapper[data-fr-language-skip-retry]')!;
+        expect(wrapper).not.toBeNull();
+        expect(wrapper.querySelectorAll('.fluent-read-retry')).toHaveLength(1);
+        expect(wrapper.querySelector('.fluent-read-reason')).toBeNull();
+        expect(paragraph.hasAttribute('data-fr-translation-failed')).toBe(false);
+        expect(getFullPageTranslationProgress().failed).toBe(0);
+
+        wrapper.querySelector<HTMLElement>('.fluent-read-retry')!.click();
+        await finishScheduledWork();
+        expect(runtime.requests.mock.calls.flat(2)).toEqual(['查看更多']);
+        await finishScheduledWork();
+        expect(getTranslationState(paragraph)?.phase).toBe('translated');
+        expect(singleTranslationText(paragraph)).toBe('译:查看更多');
+        expect(paragraph.querySelector('.fluent-read-retry-wrapper')).toBeNull();
+        expect(getFullPageTranslationProgress().failed).toBe(0);
+        restoreOriginalContent();
+    });
+
+    it('unknown 含不超过 3 个汉字的输入直接跳过，不显示重试按钮', async () => {
+        const actualDetect = await vi.importActual<typeof import('@/src/core/language/detect')>('@/src/core/language/detect');
+        runtime.unknownEnglishSkip.mockImplementation(actualDetect.shouldSkipUnknownEnglishForTarget);
+        runtime.config.from = 'auto';
+        runtime.config.to = 'en';
+        runtime.config.excludedLanguages = [];
+        runtime.config.useCache = false;
+        runtime.config.fullPageTranslationMode = 'all';
+        document.body.innerHTML = '<main><p id="short">Read more</p><p id="medium">注册</p><p id="long">Version 2.0 was released on 2026-08-25.</p></main>';
+        const candidates = ['#short', '#medium', '#long'].map(selector => document.querySelector<HTMLElement>(selector)!);
+        for (const paragraph of candidates) setLayoutBox(paragraph, 600, 80);
+        runtime.candidates = candidates.map(element => ({element, kind: 'content', reason: 'paragraph'}));
+        autoTranslateEnglishPage();
+        await finishScheduledWork();
+        expect(runtime.requests).not.toHaveBeenCalled();
+        for (const paragraph of candidates) {
+            expect(paragraph.querySelector('[data-fr-language-skip-retry]')).toBeNull();
+            expect(paragraph.querySelector('.fluent-read-retry-wrapper')).toBeNull();
+        }
+        restoreOriginalContent();
+    });
+
+    it('强制重试仍未得到不同译文时保留单键重试', async () => {
+        const actualDetect = await vi.importActual<typeof import('@/src/core/language/detect')>('@/src/core/language/detect');
+        runtime.unknownEnglishSkip.mockImplementation(actualDetect.shouldSkipUnknownEnglishForTarget);
+        runtime.unknownChineseRetry.mockImplementation(actualDetect.shouldRetryUnknownChineseForTarget);
+        runtime.config.from = 'auto';
+        runtime.config.to = 'en';
+        runtime.config.excludedLanguages = [];
+        runtime.config.useCache = false;
+        runtime.config.fullPageTranslationMode = 'all';
+        document.body.innerHTML = '<main><p id="unknown">查看更多</p></main>';
+        const paragraph = document.querySelector<HTMLElement>('#unknown')!;
+        setLayoutBox(paragraph, 600, 80);
+        runtime.candidates = [{element: paragraph, kind: 'content', reason: 'paragraph'}];
+        autoTranslateEnglishPage();
+        await finishScheduledWork();
+        const firstWrapper = paragraph.querySelector<HTMLElement>('[data-fr-language-skip-retry]')!;
+        expect(firstWrapper).not.toBeNull();
+        runtime.requests.mockImplementation(async origins => [...origins]);
+        firstWrapper.querySelector<HTMLElement>('.fluent-read-retry')!.click();
+        await finishScheduledWork();
+        expect(runtime.requests).toHaveBeenCalledTimes(1);
+        expect(firstWrapper.isConnected).toBe(false);
+        const retryWrapper = paragraph.querySelector<HTMLElement>('[data-fr-language-skip-retry]')!;
+        expect(retryWrapper).not.toBeNull();
+        expect(retryWrapper.querySelectorAll('.fluent-read-retry')).toHaveLength(1);
+        expect(retryWrapper.querySelector('.fluent-read-reason')).toBeNull();
+        expect(getFullPageTranslationProgress().failed).toBe(0);
+        runtime.requests.mockImplementation(async origins => origins.map(origin => `译:${origin}`));
+        retryWrapper.querySelector<HTMLElement>('.fluent-read-retry')!.click();
+        await finishScheduledWork();
+        expect(runtime.requests).toHaveBeenCalledTimes(2);
+        expect(getTranslationState(paragraph)?.phase).toBe('translated');
+        expect(singleTranslationText(paragraph)).toBe('译:查看更多');
+        expect(paragraph.querySelector('.fluent-read-retry-wrapper')).toBeNull();
+        restoreOriginalContent();
+    });
+
+    it('恢复原文会移除 unknown 含超过 3 个汉字留下的重试按钮', async () => {
+        const actualDetect = await vi.importActual<typeof import('@/src/core/language/detect')>('@/src/core/language/detect');
+        runtime.unknownEnglishSkip.mockImplementation(actualDetect.shouldSkipUnknownEnglishForTarget);
+        runtime.unknownChineseRetry.mockImplementation(actualDetect.shouldRetryUnknownChineseForTarget);
+        runtime.config.from = 'auto';
+        runtime.config.to = 'en';
+        runtime.config.excludedLanguages = [];
+        runtime.config.useCache = false;
+        runtime.config.fullPageTranslationMode = 'all';
+        document.body.innerHTML = '<main><p id="unknown">查看更多</p></main>';
+        const paragraph = document.querySelector<HTMLElement>('#unknown')!;
+        setLayoutBox(paragraph, 600, 80);
+        runtime.candidates = [{element: paragraph, kind: 'content', reason: 'paragraph'}];
+        autoTranslateEnglishPage();
+        await finishScheduledWork();
+        expect(paragraph.querySelector('[data-fr-language-skip-retry]')).not.toBeNull();
+        restoreOriginalContent();
+        expect(paragraph.querySelector('[data-fr-language-skip-retry]')).toBeNull();
+        expect(paragraph.textContent).toBe('查看更多');
     });
 
     it('全文术语快照复制选库数组，版本或选择不同不能复用会话结果', async () => {
@@ -10857,6 +10983,8 @@ describe("悬停重挂请求与 synthetic 提交回归", () => {
         runtime.ensureTranslationTruncationLayout.mockClear();
         runtime.clearlyTargetLanguage.mockReset();
         runtime.clearlyTargetLanguage.mockReturnValue(false);
+        runtime.unknownEnglishSkip.mockReset();
+        runtime.unknownEnglishSkip.mockReturnValue(false);
         TestIntersectionObserver.instances = [];
         TestMutationObserver.instances = [];
 

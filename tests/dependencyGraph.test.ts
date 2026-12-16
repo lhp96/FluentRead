@@ -16,7 +16,7 @@ import {
     collectAffectedClosure,
     explainDependencies,
 } from '../scripts/testing/dependency-graph.mjs';
-import {parseArguments as parseTestForArgs} from '../scripts/testing/test-for.mjs';
+import {parseArguments as parseTestForArgs, planTestsForPaths, resolveModuleTarget} from '../scripts/testing/test-for.mjs';
 import {buildSteps as buildDevVerifySteps, parseArguments as parseDevVerifyArgs} from '../scripts/testing/dev-verify.mjs';
 import {comparePair} from '../scripts/testing/check-module-declarations.mjs';
 
@@ -111,6 +111,46 @@ describe('developer workflow CLI helpers', () => {
         expect(() => parseTestForArgs([])).toThrow('必须提供至少一个');
         expect(() => parseTestForArgs(['--bogus'])).toThrow('未知参数');
         expect(() => parseTestForArgs(['src/core', '--reporter'])).toThrow('缺少值');
+        expect(parseTestForArgs(['--module', 'full-page-translation'])).toMatchObject({targets: ['full-page-translation'], moduleMode: true});
+        expect(parseTestForArgs(['src/core']).moduleMode).toBe(false);
+    });
+
+    it('resolves module shorthand to a unique directory and rejects ambiguous names', () => {
+        const known = new Set([
+            'src/features/full-page-translation/content/runtime.ts',
+            'src/features/other-feature/ui/view.vue',
+            'src/core/language/detect.ts',
+            'src/core/config/config.ts',
+            'tests/alpha.test.ts',
+        ]);
+        expect(resolveModuleTarget(path.resolve('.'), 'full-page-translation', known)).toBe('src/features/full-page-translation');
+        expect(resolveModuleTarget(path.resolve('.'), 'features/full-page-translation', known)).toBe('src/features/full-page-translation');
+        expect(resolveModuleTarget(path.resolve('.'), 'core/language', known)).toBe('src/core/language');
+        expect(resolveModuleTarget(path.resolve('.'), 'src/core/config', known)).toBe('src/core/config');
+        expect(() => resolveModuleTarget(path.resolve('.'), 'missing-module', known)).toThrow('未找到模块');
+    });
+
+    it('explains module ambiguity instead of running the whole repository', () => {
+        const known = new Set(['src/features/alpha/content/a.ts', 'src/features/beta/content/b.ts']);
+        expect(() => resolveModuleTarget(path.resolve('.'), 'content', known)).toThrow('模块名 content 有多个匹配');
+    });
+
+    it('expands --coverage over strict source files below a module directory', () => {
+        const root = mkdtempSync(path.join(os.tmpdir(), 'fluentread-test-for-'));
+        try {
+            mkdirSync(path.join(root, 'src/features/sample'), {recursive: true});
+            mkdirSync(path.join(root, 'tests/config'), {recursive: true});
+            writeFileSync(path.join(root, 'src/features/sample/a.ts'), 'export const a = 1;');
+            writeFileSync(path.join(root, 'tests/a.test.ts'), "import {a} from '@/src/features/sample/a'; void a;");
+            writeFileSync(path.join(root, 'tests/test-matrix.json'), JSON.stringify({groups: {unit: ['tests/a.test.ts']}}));
+            writeFileSync(path.join(root, 'tests/config/vitest.coverage.config.ts'),
+                "export default {test: {coverage: {include: ['src/features/sample/a.ts']}}};");
+            const plan = planTestsForPaths(root, ['sample'], {moduleMode: true, coverage: true, noCache: true});
+            expect(plan).toMatchObject({targets: ['src/features/sample/a.ts'], testFiles: ['tests/a.test.ts'],
+                coverageFiles: ['src/features/sample/a.ts']});
+        } finally {
+            rmSync(root, {recursive: true, force: true});
+        }
     });
 
     it('builds dev-verify pipeline steps with compact summary and optional compile gate', () => {

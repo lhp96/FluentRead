@@ -6,8 +6,9 @@
  * 主要内容：
  * - 按需串联：测试套件审计（test:audit）→ 手写 .d.mts 声明一致性（check-module-declarations）→ 受影响测试与改动严格覆盖（run-affected-tests）→ 可选增量类型检查（--compile）；
  * - 完整原始 stdout/stderr 落盘到证据目录（默认 coverage/dev-verify/<timestamp>/），终端仅打印每步耗时、状态、精确失败摘要与日志路径；
+ * - 默认以 HEAD 为基线、只测未提交改动触达的测试并跳过全仓库架构门禁；需要全量架构检查时显式加 --all-architecture；
  * - 支持 --base、--files、--compile、--all-architecture、--dry-run、--fail-fast、--artifacts-dir 与 --json。
- * 模块边界：用于日常快速迭代与提交前自检；发版或跨浏览器构建验收仍使用 pnpm test:regression:all。
+ * 模块边界：用于日常快速迭代与提交前自检；发版或跨浏览器构建验收仍使用 pnpm test:all / pnpm test:regression:all。
  */
 
 import {spawn} from 'node:child_process';
@@ -21,7 +22,7 @@ const PROJECT_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
 export function parseArguments(argv) {
     const options = {
-        base: 'origin/main',
+        base: 'HEAD',
         files: null,
         compile: false,
         allArchitecture: false,
@@ -62,7 +63,7 @@ export function buildSteps(options, artifactsDir) {
         '--summary',
         '--reporter', 'dot',
     ];
-    if (options.allArchitecture) affectedArgs.push('--all-architecture');
+    affectedArgs.push(options.allArchitecture ? '--all-architecture' : '--no-architecture');
 
     const steps = [
         {id: 'audit', label: '测试矩阵与禁令审计', command: process.execPath, args: ['scripts/testing/audit-test-suite.mjs']},

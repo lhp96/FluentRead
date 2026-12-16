@@ -16,6 +16,8 @@ vi.mock('@/src/services/translation/client', () => ({translateText: hooks.transl
 vi.mock('@/src/core/language/detect', () => ({
     shouldSkipTranslationForTarget: hooks.shouldSkip,
     shouldSkipChineseTargetParagraph: () => false,
+    shouldSkipUnknownEnglishForTarget: hooks.shouldSkip,
+    shouldRetryUnknownChineseForTarget: hooks.shouldSkip,
 }));
 vi.mock('@/src/features/full-page-translation/content/translationRequest', () => ({
     createSnapshotTranslateOptions: (snapshot: unknown, options: unknown) => ({snapshot, ...(options as object)}),

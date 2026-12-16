@@ -25,6 +25,7 @@ const REMOVABLE_ORPHAN_ARTIFACT_SELECTOR = [
 ].join(',');
 const normalizedOwnerClassMutations = new WeakSet<HTMLElement>();
 const OWNED_ARTIFACT_SELECTOR = '[data-fr-translation-owned="true"]';
+const LANGUAGE_SKIP_RETRY_SELECTOR = '[data-fr-language-skip-retry]';
 
 function asHTMLElement(node: Element | null): HTMLElement | null {
     if (!node) return null;
@@ -75,7 +76,8 @@ export function normalizeOrphanedTranslationOwner(node: HTMLElement): void {
         return;
     }
     const orphaned = Array.from(node.children).filter((child) =>
-        child.matches(REMOVABLE_ORPHAN_ARTIFACT_SELECTOR) && !getTranslationState(child as HTMLElement));
+        child.matches(REMOVABLE_ORPHAN_ARTIFACT_SELECTOR) && !child.hasAttribute('data-fr-language-skip-retry')
+        && !getTranslationState(child as HTMLElement));
     if (orphaned.length === 0) return;
 
     orphaned.forEach((child) => child.remove());
@@ -129,6 +131,8 @@ export function normalizeOrphanedTranslationArtifacts(root: Node): void {
 export function clearOrphanedTranslationArtifacts(root: Node): void {
     const queryRoot = root as Node & ParentNode;
     if (typeof queryRoot.querySelectorAll !== 'function') return;
+    // 语言跳过重试不属于翻译失败，不参与失败宿主清理；会话恢复时统一移除。
+    queryRoot.querySelectorAll(LANGUAGE_SKIP_RETRY_SELECTOR).forEach(element => element.remove());
     unwrapUnownedSingleTextSlots(root);
     const orphanOwners = new Set<Element>();
     const artifacts = new Set<Element>();

@@ -17,7 +17,7 @@ import {
 } from '@/src/core/translation/public';
 import type {InlineCodePacket, TranslationScope, TranslationTextProtectionOptions, TranslationTextSlot} from '@/src/core/translation/public';
 import {getCachedComputedStyle} from '@/src/core/translation/dom';
-import {shouldSkipTranslationForTarget} from '@/src/core/language/detect';
+import {shouldSkipTranslationForTarget, shouldSkipUnknownEnglishForTarget} from '@/src/core/language/detect';
 import {extractTranslationText} from '@/src/core/translation/text';
 import {hasDistinctTargetTranslation as hasDistinctTranslation} from '@/src/core/translation/targetResult';
 import {isClearlyWrongLanguageResponse, isUnchangedTranslationResponse} from '@/src/core/translation/resultValidation';
@@ -309,9 +309,11 @@ export async function createTranslationRequest(
     } else if (parts.length > 1 && !source) {
         const detectionText = extractTranslationText(node, core.shouldStayOriginal, ignoredExtensionElement,
             {...protectionOptions, includeInlineCodeForLanguage: true});
-        if (shouldSkipTranslationForTarget(detectionText, snapshot.targetLanguage, snapshot.excludedLanguages)
-            || ('shouldSkipTranslationWithEvidence' in translationRequest
-                && await translationRequest.shouldSkipTranslationWithEvidence(detectionText, snapshot.targetLanguage, snapshot.excludedLanguages, signal))) {
+        if (!snapshot.forceLanguageTranslation
+            && (shouldSkipTranslationForTarget(detectionText, snapshot.targetLanguage, snapshot.excludedLanguages)
+                || shouldSkipUnknownEnglishForTarget(detectionText, snapshot.targetLanguage, snapshot.excludedLanguages)
+                || ('shouldSkipTranslationWithEvidence' in translationRequest
+                    && await translationRequest.shouldSkipTranslationWithEvidence(detectionText, snapshot.targetLanguage, snapshot.excludedLanguages, signal)))) {
             return finish(origins, {changed: false});
         }
     }
