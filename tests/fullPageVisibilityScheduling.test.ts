@@ -1,4 +1,5 @@
 import {translateBilingualFixture} from './helpers/translateBilingualFixture';
+import {forAll} from './helpers/property';
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {getEventListeners, setMaxListeners} from 'node:events';
 import {parseHTML} from "linkedom";
@@ -4265,6 +4266,56 @@ describe("全文翻译可见性锚点", () => {
         expect(singleTranslationText(paragraph)).toBe('译:查看更多');
         expect(paragraph.querySelector('.fluent-read-retry-wrapper')).toBeNull();
         restoreOriginalContent();
+    });
+
+    it('property: 任意次“仍无不同译文”的重试都保留唯一重试，最后一次拿到不同译文就正常提交', async () => {
+        const actualDetect = await vi.importActual<typeof import('@/src/core/language/detect')>('@/src/core/language/detect');
+        const sources = ['查看更多', '个人中心', '操作成功', '排序方式', '这个版本支持 Windows 11 和 macOS 15。'];
+        await forAll('语言跳过重试序列', {
+            seed: 0xA9617CAE,
+            runs: 4,
+            make: random => ({
+                source: random.pick(sources),
+                unchangedResponses: random.int(1, 3),
+            }),
+            format: value => JSON.stringify(value),
+        }, async ({source, unchangedResponses}) => {
+            runtime.unknownEnglishSkip.mockImplementation(actualDetect.shouldSkipUnknownEnglishForTarget);
+            runtime.unknownChineseRetry.mockImplementation(actualDetect.shouldRetryUnknownChineseForTarget);
+            runtime.config.from = 'auto';
+            runtime.config.to = 'en';
+            runtime.config.excludedLanguages = [];
+            runtime.config.useCache = false;
+            runtime.config.fullPageTranslationMode = 'all';
+            document.body.innerHTML = `<main><p id="unknown">${source}</p></main>`;
+            const paragraph = document.querySelector<HTMLElement>('#unknown')!;
+            setLayoutBox(paragraph, 600, 80);
+            runtime.candidates = [{element: paragraph, kind: 'content', reason: 'paragraph'}];
+            autoTranslateEnglishPage();
+            await finishScheduledWork();
+            expect(paragraph.querySelectorAll('[data-fr-language-skip-retry]')).toHaveLength(1);
+            const callsBefore = runtime.requests.mock.calls.length;
+            runtime.requests.mockImplementation(async origins => [...origins]);
+            for (let attempt = 0; attempt < unchangedResponses; attempt += 1) {
+                const retry = paragraph.querySelector<HTMLElement>('.fluent-read-retry')!;
+                expect(retry, `第 ${attempt} 次点击前应只剩一个重试入口`).not.toBeNull();
+                retry.click();
+                await finishScheduledWork();
+                expect(runtime.requests.mock.calls.length, `第 ${attempt} 次重试应真的绕过缓存重新请求`)
+                    .toBe(callsBefore + attempt + 1);
+                expect(paragraph.querySelectorAll('[data-fr-language-skip-retry]')).toHaveLength(1);
+                expect(paragraph.querySelectorAll('.fluent-read-retry')).toHaveLength(1);
+                expect(paragraph.querySelector('.fluent-read-reason')).toBeNull();
+            }
+            runtime.requests.mockImplementation(async origins => origins.map(origin => `译:${origin}`));
+            paragraph.querySelector<HTMLElement>('.fluent-read-retry')!.click();
+            await finishScheduledWork();
+            expect(runtime.requests.mock.calls.length).toBe(callsBefore + unchangedResponses + 1);
+            expect(singleTranslationText(paragraph)).toBe(`译:${source}`);
+            expect(paragraph.querySelector('[data-fr-language-skip-retry]')).toBeNull();
+            restoreOriginalContent();
+            await finishScheduledWork();
+        });
     });
 
     it('恢复原文会移除 unknown 含超过 3 个汉字留下的重试按钮', async () => {

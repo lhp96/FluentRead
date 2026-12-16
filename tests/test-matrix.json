@@ -733,7 +733,10 @@
       "tests/useThemeMode.test.ts",
       "tests/useShadowTooltip.test.ts",
       "tests/popupLayoutEditorLifecycle.test.ts",
-      "tests/selectionPopupGeometry.test.ts"
+      "tests/selectionPopupGeometry.test.ts",
+      "tests/properties/languageSkip.properties.test.ts",
+      "tests/properties/wordSourceHighlight.properties.test.ts",
+      "tests/properties/wordSourceConfig.properties.test.ts"
     ],
     "functional": [
       "tests/affectedTests.test.ts",

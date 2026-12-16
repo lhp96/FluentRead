@@ -20,6 +20,7 @@ import {
     parseWordSourceStateRecord, WORD_SOURCE_LOG_MAX_ENTRIES,
 } from '@/src/features/wordSource/cacheModel';
 import type {WordSourceSyncPorts} from '@/src/features/wordSource/syncEngine';
+import {forAll} from './helpers/property';
 
 const ORIGIN = 'https://word-source.example:9443';
 const TOKEN = 'tok-123';
@@ -1256,5 +1257,105 @@ describe('缓存/状态/日志数据模型', () => {
         expect(isWordSourceLogEntry({...base, wordCount: 1.5})).toBe(false);
         expect(isWordSourceLogEntry(null)).toBe(false);
         expect(isWordSourceLogEntry('junk')).toBe(false);
+    });
+});
+
+describe('property: 词源同步配置身份与迟到的成功响应', () => {
+    it('落盘锁仅在 host 与令牌指纹同时匹配当前配置时才阻止新请求', async () => {
+        await forAll('落盘锁配置身份', {
+            seed: 0x10C4,
+            runs: 40,
+            make: random => ({
+                token: random.pick([TOKEN, 'tok-other']),
+                apiUrl: random.pick([ORIGIN, 'https://other.example']),
+                lockHost: random.pick([undefined, ORIGIN, 'https://other.example', 'https://third.example']),
+                lockFingerprint: random.pick([
+                    undefined, fingerprintToken(TOKEN), fingerprintToken('tok-other'), 'junk-fingerprint',
+                ]),
+            }),
+            format: value => JSON.stringify(value),
+        }, async ({token, apiUrl, lockHost, lockFingerprint}) => {
+            const h = makeHarness({token: async () => token, settings: async () => ({enabled: true, apiUrl})});
+            h.now.value = BASE_TIME;
+            h.state.value = {
+                ...emptyWordSourceState(), lastRequestStartedAt: BASE_TIME, lastRequestRunId: 'run-other',
+                ...(lockHost === undefined ? {} : {lastRequestHost: lockHost}),
+                ...(lockFingerprint === undefined ? {} : {lastRequestTokenFingerprint: lockFingerprint}),
+            };
+            h.fetch.mockImplementation(async () => jsonResponse(grouped({pear: 2})));
+            const sameConfig = lockHost === undefined
+                || (lockHost === apiUrl && lockFingerprint === fingerprintToken(token));
+            const result = await createWordSourceSync(h.ports).runSync('test');
+            expect(result).toEqual(sameConfig ? {kind: 'skipped', reason: 'in-flight'} : {kind: 'ok', wordCount: 1});
+            expect(h.fetch).toHaveBeenCalledTimes(sameConfig ? 0 : 1);
+        });
+    });
+
+    it('在途换令牌、换地址或关闭总开关后，迟到的成功一律不写缓存也不广播', async () => {
+        await forAll('迟到成功响应作废', {
+            seed: 0x57A1E,
+            runs: 12,
+            make: random => random.pick(['token', 'host', 'disabled'] as const),
+        }, async change => {
+            let token = TOKEN;
+            let apiUrl = ORIGIN;
+            let enabled = true;
+            const h = makeHarness({
+                token: async () => token,
+                settings: async () => ({enabled, apiUrl}),
+            });
+            h.state.value = verified();
+            let release!: (response: Response) => void;
+            h.fetch.mockImplementation(async () => new Promise<Response>(resolve => {release = resolve;}));
+            const pending = createWordSourceSync(h.ports).runSync('manual');
+            await vi.waitFor(() => {
+                expect(parseWordSourceStateRecord(h.state.value).lastRequestRunId).toBe('run-0');
+            });
+            if (change === 'token') token = 'tok-rotated';
+            if (change === 'host') apiUrl = 'https://other.example';
+            if (change === 'disabled') enabled = false;
+            release(jsonResponse(grouped({apple: 1})));
+            const outcome = await pending;
+            expect(outcome).toEqual(change === 'disabled'
+                ? {kind: 'skipped', reason: 'disabled'}
+                : {kind: 'skipped', reason: 'host-unverified'});
+            expect(h.cache.value).toBeUndefined();
+            expect(h.broadcast).not.toHaveBeenCalled();
+        });
+    });
+});
+
+describe('property: 429 冷却窗口的持久化结果', () => {
+    it('任意 Retry-After 头值都按缺省 30 分钟并夹取到 [60s, 24h]，与结果 nextAt 完全一致', async () => {
+        await forAll('429 冷却边界', {
+            seed: 0x429,
+            runs: 40,
+            make: random => ({
+                header: random.pick([
+                    null, '', '0', '-5', 'abc', 'NaN', 'Infinity', '0.1', '59', '60', '61', '120',
+                    '3600', '86400', '86401', '99999999', random.int(0, 100_000).toString(),
+                ]),
+                offset: random.pick([0, 1, 1_000, 123_456]),
+            }),
+            format: value => JSON.stringify(value),
+        }, async ({header, offset}) => {
+            const h = makeHarness();
+            h.now.value = BASE_TIME + offset;
+            h.state.value = verified();
+            h.fetch.mockImplementation(async () => jsonResponse('slow down', 429,
+                header === null ? {} : {'Retry-After': header}));
+            const outcome = await createWordSourceSync(h.ports).runSync('manual');
+            expect(outcome).toMatchObject({kind: 'failed', errorCode: 'rate-limit', status: 429});
+            const seconds = header === null ? NaN : Number(header);
+            const expectedMs = Number.isFinite(seconds) && seconds > 0
+                ? Math.min(Math.max(seconds * 1000, 60_000), 24 * 60 * 60 * 1000)
+                : 30 * 60 * 1000;
+            const state = parseWordSourceStateRecord(h.state.value);
+            expect(state.cooldownUntil).toBe(BASE_TIME + offset + expectedMs);
+            expect((outcome as {nextAt?: number}).nextAt).toBe(state.cooldownUntil);
+            // 冷却只阻止自动路径；没有残留锁或冷却到点后的边界由纯函数再次验证。
+            expect(state.lastErrorCode).toBe('rate-limit');
+            expect(state.lastRequestStartedAt).toBe(0);
+        });
     });
 });

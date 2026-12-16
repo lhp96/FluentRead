@@ -6,6 +6,7 @@ import {scanReadingExpressionsWork, type ReadingScan, type ReencounterOccurrence
 import {installReencounterScanner, isTranslationMutation, removeRangesForNode, REENCOUNTER_HIGHLIGHT} from '@/src/features/vocabulary/content/scanner';
 import type {VocabularyEntry} from '@/src/features/vocabulary/learningModel';
 import sharedRules from '@/src/ui/styles/vocabulary-reencounter.css?inline';
+import {forAll} from './helpers/property';
 
 const saved = (term: string, id = term): ReencounterEntry => ({id, term, sourceLanguage: 'en', reference: '', savedSentence: '', savedTitle: ''});
 const find = (text: string, terms: string[]) => matchExpressions(text, createExpressionIndex(terms.map(term => saved(term))));
@@ -861,5 +862,126 @@ describe('reading work stops and yields before blocking the page', () => {
     f.finish();
     expect(f.changed).toHaveBeenCalledTimes(callsBefore + 1);
     f.scanner.dispose();
+  });
+
+  it('property: 同 id/term 的 setEntries 只重扫不清屏；任一 term 变化才立刻清屏', async () => {
+    await forAll('setEntries 同词集/变词集', {
+      seed: 0x5E7E,
+      runs: 12,
+      make: random => Array.from({length: random.int(1, 5)}, (_, index) => `word${index}`),
+    }, async terms => {
+      const f = sliced(`<p>${terms.join(' ')}</p>`);
+      const paragraph = f.document.querySelector('p')!;
+      f.scanner.setEntries(terms.map(term => saved(term)));
+      await vi.advanceTimersByTimeAsync(180);
+      f.finish();
+      const paint = f.window.CSS.highlights.get(REENCOUNTER_HIGHLIGHT)!;
+      expect(paint.size).toBe(terms.length);
+      const beforePaint = [...paint];
+      const changedBefore = f.changed.mock.calls.length;
+      // 只改元数据而不改 id + term：当前 paint 与 changed 反馈都保留。
+      f.scanner.setEntries(terms.map(term => ({...saved(term), reference: `metadata-${term}`})));
+      await Promise.resolve();
+      expect(paint.size).toBe(terms.length);
+      expect([...paint]).toEqual(beforePaint);
+      expect(f.changed).toHaveBeenCalledTimes(changedBefore);
+      await vi.advanceTimersByTimeAsync(180);
+      f.finish();
+      expect(paint.size).toBe(terms.length);
+      // 改任意一个 term：同步清屏，下一次扫描再提交新集合。
+      const changedTerms = terms.map((term, index) => index === 0 ? `${term}-changed` : term);
+      f.scanner.setEntries(changedTerms.map(term => saved(term)));
+      await Promise.resolve();
+      expect(paint.size).toBe(0);
+      paragraph.textContent = changedTerms.join(' ');
+      await vi.advanceTimersByTimeAsync(180);
+      f.finish();
+      expect(paint.size).toBe(changedTerms.length);
+      f.scanner.dispose();
+      vi.clearAllTimers();
+    });
+  });
+
+  it('property: 扫描途中的任意滚动/尺寸事件序列最终都会在有限帧内提交新视口匹配', async () => {
+    await forAll('滚动/尺寸事件下的最终视口', {
+      seed: 0x5C4011,
+      runs: 6,
+      make: random => ({
+        pulses: random.int(1, 24),
+        resizeEvery: random.bool(0.4) ? random.int(1, 4) : 0,
+      }),
+    }, async ({pulses, resizeEvery}) => {
+      const f = sliced('<p>art</p><p id="destination" data-current-far data-range-far>art</p><section>'
+        + '<span></span>'.repeat(1000) + '</section>');
+      const target = f.document.getElementById('destination')!;
+      const bounds = vi.spyOn(target, 'getBoundingClientRect');
+      f.scanner.setEntries([saved('art')]);
+      await vi.advanceTimersByTimeAsync(180);
+      f.finish();
+      expect(f.changed.mock.calls.at(-1)![0]).toHaveLength(1);
+      const notifications = f.changed.mock.calls.length;
+      f.scanner.refresh();
+      await vi.advanceTimersByTimeAsync(180);
+      bounds.mockReturnValue({top: 100, bottom: 140, width: 100, height: 40} as DOMRect);
+      target.removeAttribute('data-range-far');
+      const targetVisible = (): boolean => f.changed.mock.calls.at(-1)![0].some(
+        (occurrence: ReencounterOccurrence) => occurrence.ranges[0]?.startContainer === target.firstChild);
+      let committedDuringEvents = false;
+      for (let pulse = 0; pulse < pulses && !committedDuringEvents; pulse += 1) {
+        f.document.dispatchEvent(new f.window.Event('scroll'));
+        if (resizeEvery && pulse % resizeEvery === 0) f.window.dispatchEvent(new f.window.Event('resize'));
+        const pending = f.frames.entries().next().value;
+        if (pending) {
+          f.frames.delete(pending[0]);
+          pending[1](0);
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        committedDuringEvents = targetVisible();
+      }
+      if (!committedDuringEvents) {
+        f.finish();
+        await vi.advanceTimersByTimeAsync(0);
+        f.finish();
+      }
+      expect(targetVisible(), `pulses=${pulses} resizeEvery=${resizeEvery}`).toBe(true);
+      expect(f.changed.mock.calls.length).toBeGreaterThan(notifications);
+      f.scanner.dispose();
+      vi.clearAllTimers();
+    });
+  });
+
+  it('property: 任意组合的扩展自有节点（加载/Pdf 装饰/样式/UI）都不清屏、不触发重扫', async () => {
+    await forAll('扩展自有节点忽略', {
+      seed: 0x0AED,
+      runs: 12,
+      make: random => random.array(1, 4, picker => picker.pick([
+        'fluent-read-loading', 'pdf-decoration', 'style-marker', 'extension-ui', 'fluent-read-prefix',
+      ])),
+    }, async kinds => {
+      const f = sliced('<p>art</p>');
+      f.scanner.setEntries([saved('art')]);
+      await vi.advanceTimersByTimeAsync(180);
+      f.finish();
+      const paint = f.window.CSS.highlights.get(REENCOUNTER_HIGHLIGHT)!;
+      const changedBefore = f.changed.mock.calls.length;
+      expect(paint.size).toBe(1);
+      for (const kind of kinds) {
+        const node = f.document.createElement(kind === 'style-marker' ? 'style' : 'span');
+        if (kind === 'fluent-read-loading') node.className = 'fluent-read-loading';
+        if (kind === 'pdf-decoration') node.setAttribute('data-fluentread-pdf-decoration', 'true');
+        if (kind === 'style-marker') node.setAttribute('data-fr-reencounter-style', 'true');
+        if (kind === 'extension-ui') node.setAttribute('data-fluent-read-ui', 'true');
+        if (kind === 'fluent-read-prefix') node.id = 'fluent-read-extension-node';
+        node.textContent = 'extension-owned';
+        f.document.body.appendChild(node);
+      }
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(180);
+      expect(paint.size).toBe(1);
+      expect(f.changed).toHaveBeenCalledTimes(changedBefore);
+      expect(f.frames.size).toBe(0);
+      f.scanner.dispose();
+      vi.clearAllTimers();
+    });
   });
 });

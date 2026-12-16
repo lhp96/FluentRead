@@ -18,6 +18,7 @@ import type {ContentScriptContext} from 'wxt/utils/content-script-context';
 import type {Config} from '@/src/core/config/model';
 import type {ReencounterState} from '@/src/features/vocabulary/content/reencounterState';
 import type {ReencounterOccurrence} from '@/src/features/vocabulary/content/readingText';
+import {forAll} from './helpers/property';
 
 const ports = vi.hoisted(() => ({
     config: {vocabularyReencounterEnabled: true, interfaceSkin: 'default', interfaceFont: 'system', theme: 'light'},
@@ -424,6 +425,51 @@ describe('48K 当前写作学习装配公开消费者', () => {
         expect(ports.mountCorrections).toHaveBeenCalledTimes(2); expect(ports.mountWriting).toHaveBeenCalledOnce();
         config.on = false; await runtime.reconcileEnabled();
         expect(ports.unmountCorrections).toHaveBeenCalledTimes(2); expect(ports.unmountWriting).toHaveBeenCalledOnce();
+    });
+});
+
+describe('property: 词源高亮只在译文成功落地后挂载', () => {
+    it('任意进度序列都只从 completed=0 跨到 >0 时挂载，回到 0 或结束会话时卸载，重复进度不重复挂载', async () => {
+        await forAll('译文进度门控', {
+            seed: 0xA5C0,
+            runs: 10,
+            make: random => Array.from({length: random.int(4, 12)}, () => ({
+                completed: random.int(0, 3),
+                running: random.int(0, 2),
+                failed: random.int(0, 1),
+            })),
+            format: value => JSON.stringify(value),
+        }, async steps => {
+            ports.mountWordSource.mockClear();
+            ports.unmountWordSource.mockClear();
+            const runtime = learning({on: true, writing: {enabled: false}, wordSourceHighlightEnabled: true});
+            await runtime.mountEnabled(activation());
+            const id = startFullPageTranslationProgress();
+            let mounted = false;
+            let mounts = 0;
+            for (const step of steps) {
+                updateFullPageTranslationProgress(id, {
+                    running: step.running, queued: 0, offscreen: 0, completed: step.completed, failed: step.failed,
+                });
+                await vi.dynamicImportSettled();
+                const shouldMount = step.completed > 0;
+                if (shouldMount && !mounted) {
+                    mounted = true;
+                    mounts += 1;
+                    expect(ports.mountWordSource).toHaveBeenCalledTimes(mounts);
+                }
+                if (!shouldMount && mounted) {
+                    mounted = false;
+                    expect(ports.unmountWordSource).toHaveBeenCalledTimes(mounts);
+                }
+            }
+            finishFullPageTranslationProgress(id);
+            await settle();
+            if (mounted) expect(ports.unmountWordSource).toHaveBeenCalledTimes(mounts);
+            registry?.unmountAll();
+            registry = undefined;
+            await settle();
+        });
     });
 });
 

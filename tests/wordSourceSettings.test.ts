@@ -19,6 +19,7 @@ import {parseHTML} from 'linkedom';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import * as vue from 'vue';
 import Settings from '@/src/features/wordSource/ui/WordSourceHighlightSettings.vue';
+import {forAll} from './helpers/property';
 
 const HOST = 'https://word-source.example:9443';
 
@@ -1425,5 +1426,45 @@ describe('生词高亮设置面板', () => {
         app = undefined;
         expect(store.listeners).toHaveLength(0);
         expect(() => emitConfig({wordSourceHighlightEnabled: false})).not.toThrow();
+    });
+});
+
+describe('property: 换词源地址不会拖走令牌草稿', () => {
+    it('等效 origin 保留未保存令牌草稿；地址真的变化则以新配置广播清空，且绝不把草稿带到新地址保存', async () => {
+        await forAll('地址切换与令牌草稿', {
+            seed: 0x70CE4,
+            runs: 8,
+            make: random => random.pick([HOST + '/', HOST.toUpperCase() + '/', ' https://new.example ', 'https://other.example:9443']),
+        }, async next => {
+            app?.unmount();
+            app = undefined;
+            store.listeners.length = 0;
+            document = parseHTML('<html><head></head><body><div id="app"></div></body></html>').document as unknown as Document;
+            events = new Map();
+            store.config = store.makeConfig();
+            store.patches.mockClear();
+            store.messages.mockClear();
+            await mountPanel();
+            fire(byClass('fr-ws-conn-head'), 'onClick');
+            await settle();
+            fire(buttonByLabel('更换'), 'onClick');
+            await settle();
+            const token = requireElement('.fr-ws-input[type="password"]') as HTMLInputElement;
+            fire(token, 'onInput', {target: {value: 'draft-before-change'}});
+            const url = requireElement('.fr-ws-input[type="url"]');
+            fire(url, 'onChange', {target: {value: next}});
+            await flushAsyncWork();
+            if (next === HOST + '/' || next === HOST.toUpperCase() + '/') {
+                expect(token.value).toBe('draft-before-change');
+                expect(store.patches).not.toHaveBeenCalled();
+            } else {
+                expect(store.patches).toHaveBeenCalledExactlyOnceWith(
+                    {wordSourceApiUrl: next.trim().replace(/\/$/, '')}, expect.anything(),
+                );
+                emitConfig({...store.config, wordSourceApiUrl: next.trim().replace(/\/$/, ''), token: {}});
+                await settle();
+                expect((requireElement('.fr-ws-input[type="password"]') as HTMLInputElement).value).toBe('');
+            }
+        });
     });
 });

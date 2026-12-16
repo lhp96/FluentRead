@@ -31,3 +31,11 @@
 - 测试选择来自源码/测试的真实 import 依赖图和 `tests/test-matrix.json`，不是按文件名猜。
 - 改动 `src/` 里纳入严格覆盖清单的文件时，`pnpm test` 会自动要求它们四维 100%；新增模块记得登记严格覆盖清单和测试矩阵，再跑 `pnpm sync:registries -- --check`。
 - 只看“改这个文件为什么会影响这么多测试”：`pnpm test:impact -- --explain <file>`。
+
+## 属性回归（property test）
+
+修过的边界 bug 尽量把“一个例子”提升成“一类输入都必须成立”的属性：
+
+- `tests/helpers/property.ts` 提供零依赖的固定种子 `forAll(label, {seed, runs, make, format}, check)`；失败会打印用例编号和独立 seed，可原样复现。
+- 纯函数用随机生成的文本/URL/颜色/记录对象验证不变量；DOM/状态机用随机事件序列验证顺序和结束状态。
+- 属性测试放在 `tests/properties/*.properties.test.ts`，或就近放进已有的受影响套件并带 `property:` 前缀；新增测试文件后跑 `pnpm sync:registries -- --write` 登记测试矩阵。
