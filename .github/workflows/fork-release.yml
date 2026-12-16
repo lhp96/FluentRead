@@ -1,0 +1,73 @@
+name: Fork release
+
+on:
+  push:
+    tags: ['fork-v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  chrome:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Validate fork tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#fork-v}"
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Tag must be fork-vX.Y.Z, e.g. fork-v0.1.0"
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Prepare build tools
+        run: |
+          pnpm rebuild esbuild
+          pnpm exec wxt prepare
+      - name: Apply tag version to build
+        run: |
+          node -e 'const fs=require("node:fs");const p=JSON.parse(fs.readFileSync("package.json","utf8"));p.version=process.env.VERSION;fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n")'
+      - name: Build Chrome zip
+        run: pnpm zip
+      - name: Verify Chrome zip
+        run: |
+          set -euo pipefail
+          zip=".output/fluent-read-${VERSION}-chrome.zip"
+          test -f "$zip"
+          echo "ZIP=$zip" >> "$GITHUB_ENV"
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$ZIP" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$ZIP" \
+              --title "FluentRead 二开版 ${VERSION}" \
+              --notes "从 main（${GITHUB_SHA}）自动构建的 Chrome 扩展。下载 zip 并解压后，在 chrome://extensions 开启开发者模式，选择“加载已解压的扩展程序”。" \
+              --latest
+          fi
