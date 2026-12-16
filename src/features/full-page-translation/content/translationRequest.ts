@@ -8,7 +8,7 @@ import {preparePageDiscourseContext} from '@/src/services/translation/context/pa
 import {invalidatePageTranslationSnapshotCache} from '@/src/services/translation/context/browser';
 import {servicesType} from '@/src/core/config/catalog';
 import {isLanguageCodeMatch} from '@/src/core/language/codes';
-import {shouldSkipChineseTargetParagraph, shouldSkipTranslationForTarget} from '@/src/core/language/detect';
+import {shouldSkipChineseTargetParagraph, shouldSkipTranslationForTarget, shouldSkipUnknownEnglishForTarget} from '@/src/core/language/detect';
 import {identifyTextLanguage} from '@/src/core/language/identify';
 import {getSupplementalLanguageCandidate} from '@/src/core/language/supplement';
 import {shouldSkipTranslationWithEvidence} from '@/src/services/translation/languagePreflight';
@@ -23,6 +23,7 @@ import {
     captureFullPageTranslationConfig,
     clearFullPageTranslationRequestCache,
     createAbortError,
+    createCacheKey,
     createRequestCacheKey,
     createSnapshotTranslateOptions,
     getFullPageTranslationCandidateConcurrency,
@@ -59,9 +60,10 @@ export {
 /** 文本槽与整段候选、标题使用同一目标/排除语言判断；是否配置排除语言不改变识别深度。
  *  中文目标下含连续汉字正文且无假名谚文的槽也保留原文，混合识别的中文段落不再送翻。 */
 function shouldKeepOriginalSlot(origin: string, snapshot: FullPageTranslationConfigSnapshot): boolean {
-    return Boolean(origin.trim())
-        && (shouldSkipTranslationForTarget(origin, snapshot.targetLanguage, snapshot.excludedLanguages)
-            || shouldSkipChineseTargetParagraph(origin, snapshot.targetLanguage));
+    if (!origin.trim() || snapshot.forceLanguageTranslation) return false;
+    return shouldSkipTranslationForTarget(origin, snapshot.targetLanguage, snapshot.excludedLanguages)
+        || shouldSkipChineseTargetParagraph(origin, snapshot.targetLanguage)
+        || shouldSkipUnknownEnglishForTarget(origin, snapshot.targetLanguage, snapshot.excludedLanguages);
 }
 
 function restoreSkippedSlots(
@@ -129,28 +131,33 @@ async function translateTextSlotsInternal(
     if (translatedIndexes.length === 0) return [...origins];
     // 内部槽包必须绕过 client 检测，因此补充证据只检查组包前的原文。
     // 空槽沿用既有协议，由供应商回传占位，不把它当作语言证据。
-    const configuredLanguages = snapshot.excludedLanguages?.length
-        ? [snapshot.targetLanguage, ...snapshot.excludedLanguages]
-        : [snapshot.targetLanguage];
-    const supplementalIndexes = translatedIndexes.filter(index => {
-        const origin = origins[index] ?? '';
-        const local = identifyTextLanguage(origin);
-        return local.status === 'unknown'
-            && configuredLanguages.some(language => isLanguageCodeMatch(local.bestGuess, language))
-            && getSupplementalLanguageCandidate(origin) !== undefined;
-    });
-    if (supplementalIndexes.length > 0) {
-        const keepOriginal = await Promise.all(supplementalIndexes.map(index =>
-            shouldSkipTranslationWithEvidence(origins[index]!, snapshot.targetLanguage, snapshot.excludedLanguages, signal)));
-        throwIfAborted(signal);
-        const skipped = new Set(supplementalIndexes.filter((_index, position) => keepOriginal[position]));
-        translatedIndexes = translatedIndexes.filter(index => !skipped.has(index));
-        if (translatedIndexes.length === 0) return [...origins];
+    if (!snapshot.forceLanguageTranslation) {
+        const configuredLanguages = snapshot.excludedLanguages?.length
+            ? [snapshot.targetLanguage, ...snapshot.excludedLanguages]
+            : [snapshot.targetLanguage];
+        const supplementalIndexes = translatedIndexes.filter(index => {
+            const origin = origins[index] ?? '';
+            const local = identifyTextLanguage(origin);
+            return local.status === 'unknown'
+                && configuredLanguages.some(language => isLanguageCodeMatch(local.bestGuess, language))
+                && getSupplementalLanguageCandidate(origin) !== undefined;
+        });
+        if (supplementalIndexes.length > 0) {
+            const keepOriginal = await Promise.all(supplementalIndexes.map(index =>
+                shouldSkipTranslationWithEvidence(origins[index]!, snapshot.targetLanguage, snapshot.excludedLanguages, signal)));
+            throwIfAborted(signal);
+            const skipped = new Set(supplementalIndexes.filter((_index, position) => keepOriginal[position]));
+            translatedIndexes = translatedIndexes.filter(index => !skipped.has(index));
+            if (translatedIndexes.length === 0) return [...origins];
+        }
     }
     // 全量路径复用入口自己的快照；只有跳过语言槽时才创建回填所需的子集。
     const requestOrigins = translatedIndexes.length === origins.length
         ? origins
         : translatedIndexes.map((index) => origins[index] ?? '');
+    if (forceFailedRequest && fullPageSession?.active) {
+        for (const origin of requestOrigins) fullPageSession.translationSlotCache.delete(createCacheKey(origin, snapshot));
+    }
     const isAICrossCandidateRequest = snapshot.enableAIMultiSegment
         && !supportsNativeTranslationBatch(snapshot.service)
         && servicesType.isUseAIContext(snapshot.service, snapshot.model)
@@ -202,7 +209,10 @@ async function translateTextSlotsInternal(
             retireTranslationRequest(requestCache, failureKey, failed);
         }
         const cached = requestCache.get(key);
-        if (cached) return waitForTranslationRequest(requestCache, key, cached, signal);
+        if (cached) {
+            if (!forceFailedRequest) return waitForTranslationRequest(requestCache, key, cached, signal);
+            retireTranslationRequest(requestCache, key, cached);
+        }
         // 每个底层请求保留独立 queue session，避免某次逐槽降级失败时取消
         // 全文会话里其他无关请求；AbortSignal 仍由会话统一持有和结束。
         const requestQueueSession = createTranslationQueueSession();

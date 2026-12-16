@@ -6,7 +6,7 @@
  * 主要内容：
  * - 复用 dependency-graph.mjs 的按符号 barrel 解析、纯类型过滤与注册表隔离能力，大幅减少无关测试误触发；
  * - 将架构测试分为「全局仓库不变量门禁（tests/architecture/*.test.ts，始终运行）」与「领域契约测试（按依赖图精确触发）」；
- * - 支持 --base、--files、--all-architecture、--reporter（默认 dot，降低终端与上下文 token 消耗）、--summary 与 --plan-only；
+ * - 支持 --base、--files、--all-architecture、--no-architecture、--reporter（默认 dot，降低终端与上下文 token 消耗）、--summary 与 --plan-only；
  * - 严格覆盖率门禁失败时自动复用 istanbul 产物输出精确缺口行号。
  * 模块边界：不启动浏览器、不调用在线供应商，也不把构建或静态归属描述为行为覆盖。
  */
@@ -132,6 +132,7 @@ export function selectAffected({
     coverageRuntimeChanged = false,
     inertGlobalInputs = [],
     allArchitecture = false,
+    noArchitecture = false,
     analysis = null,
 }) {
     const allTests = GROUPS.flatMap(group => matrix.groups?.[group] ?? []);
@@ -140,7 +141,7 @@ export function selectAffected({
     // 只有 tests/architecture/*.test.ts 属于全仓库不变量门禁（始终运行）；
     // 其余 architecture 契约测试（如 userscriptViteConfig、firefoxAmoLint、各后台 handler）按依赖图精确触发。
     const alwaysRunArchitecture = allTests.filter(file => architecture.has(file)
-        && (allArchitecture || REPO_WIDE_ARCHITECTURE_GATE.test(file))
+        && (allArchitecture || (!noArchitecture && REPO_WIDE_ARCHITECTURE_GATE.test(file)))
         && Object.hasOwn(files, file));
     const alwaysRunSet = new Set(alwaysRunArchitecture);
     const scopedTests = allTests.filter(file => !alwaysRunSet.has(file) && Object.hasOwn(files, file));
@@ -265,6 +266,7 @@ export function createPlan(root, base, options = {}) {
             coverageRuntimeChanged,
             inertGlobalInputs,
             allArchitecture: Boolean(options.allArchitecture),
+            noArchitecture: Boolean(options.noArchitecture),
             analysis,
         }),
     };
@@ -351,7 +353,7 @@ export function renderSummary(plan) {
 }
 
 export async function main(argv = process.argv.slice(2), env = process.env) {
-    const allowed = new Set(['--base', '--report', '--files', '--reporter', '--plan-only', '--summary', '--all-architecture', '--no-cache', '--help']);
+    const allowed = new Set(['--base', '--report', '--files', '--reporter', '--plan-only', '--summary', '--all-architecture', '--no-architecture', '--no-cache', '--help']);
     const options = {};
     for (let index = 0; index < argv.length; index++) {
         const arg = argv[index];
@@ -364,7 +366,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         } else options[arg] = true;
     }
     if (options['--help']) {
-        console.log('node scripts/testing/run-affected-tests.mjs [--base <git-ref> | --files <p1,p2>] [--report <json>] [--reporter <name>] [--all-architecture] [--no-cache] [--plan-only] [--summary]');
+        console.log('node scripts/testing/run-affected-tests.mjs [--base <git-ref> | --files <p1,p2>] [--report <json>] [--reporter <name>] [--all-architecture] [--no-architecture] [--no-cache] [--plan-only] [--summary]');
         return;
     }
     const explicitFiles = options['--files']
@@ -373,6 +375,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const plan = createPlan(PROJECT_ROOT, options['--base'] ?? env.FLUENTREAD_CI_BASE ?? 'origin/main', {
         explicitFiles,
         allArchitecture: Boolean(options['--all-architecture']),
+        noArchitecture: Boolean(options['--no-architecture']),
         noCache: Boolean(options['--no-cache']),
     });
     if (options['--report']) {

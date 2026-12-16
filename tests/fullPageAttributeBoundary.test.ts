@@ -40,6 +40,8 @@ vi.mock('@/src/core/config/constants', () => ({styles: {singleTranslation: 0, bi
 vi.mock('@/src/core/language/detect', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/src/core/language/detect')>(),
     detectlang: () => '', shouldSkipTranslationForTarget: () => false,
+    shouldSkipUnknownEnglishForTarget: () => false,
+    shouldRetryUnknownChineseForTarget: () => false,
 }));
 vi.mock('@/src/services/translation/client', () => ({
     translateText: async (origin: string) => (await fixture.requests([origin]))[0],

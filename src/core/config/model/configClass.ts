@@ -10,6 +10,7 @@ import {normalizePrivacyPolicy, type PrivacyProtectionPolicy} from '../../privac
 import {DEFAULT_AI_MULTI_SEGMENT_MAX_CHARACTERS, DEFAULT_AI_MULTI_SEGMENT_MAX_SEGMENTS} from '../aiMultiSegment';
 import {DEFAULT_AI_REQUEST_TIMEOUT_MS} from '../aiRequestTimeout';
 import {DEFAULT_AREA_TRANSLATION_HOTKEY} from '../areaTranslation';
+import {WORD_SOURCE_DEFAULT_COLORS} from '../wordSource';
 import {defaultModels} from '../catalog/models';
 import {defaultOption} from '../catalog/prompts';
 import type {MiniMaxBillingPlan, MiniMaxRegion, MiMoBillingPlan, MiMoRegion} from '../catalog/regions';
@@ -410,6 +411,16 @@ export class Config {
     selectionTtsOpenAiVoice: SelectionTtsOpenAiVoice; // OpenAI / 兼容 TTS 音色
     vocabularyBookEnabled: boolean; // 是否启用本地单词本 Beta
     vocabularyReencounterEnabled: boolean; // 阅读时轻量标记已收藏表达，独立于收藏入口
+    wordSourceHighlightEnabled: boolean; // 生词高亮（词源同步）总开关，默认关闭
+    wordSourceApiUrl: string; // 词源服务 origin，仅允许 https://host[:port]，接口路径由同步实现拼接
+    wordSourceStatePassEnabled: boolean; // 词源 pass（过筛通过）状态是否参与高亮
+    wordSourceStateFuzzyEnabled: boolean; // 词源 fuzzy（模糊）状态是否参与高亮
+    wordSourceStateNoEnabled: boolean; // 词源 no（不认识）状态是否参与高亮
+    wordSourceStateMasteredEnabled: boolean; // 词源 mastered（掌握）状态是否参与高亮
+    wordSourceStatePassColor: string; // pass 高亮颜色（#rrggbb 字面量）
+    wordSourceStateFuzzyColor: string; // fuzzy 高亮颜色（#rrggbb 字面量）
+    wordSourceStateNoColor: string; // no 高亮颜色（#rrggbb 字面量）
+    wordSourceStateMasteredColor: string; // mastered 高亮颜色（#rrggbb 字面量）
     declare personalCorrectionsEnabled: boolean; // 扩展个人校订须主动开启；userscript 不创建此不可用字段
     newApiUrl: string; // NewAPI地址
     maxConcurrentTranslations: number; // 最大并发翻译数量
@@ -668,6 +679,16 @@ export class Config {
         this.selectionTtsOpenAiVoice = DEFAULT_SELECTION_TTS_OPENAI_VOICE;
         this.vocabularyBookEnabled = false; // Beta 默认关闭，由用户在单词本页面主动开启
         this.vocabularyReencounterEnabled = false; // 主动开启后才在网页中匹配收藏
+        this.wordSourceHighlightEnabled = false; // 生词高亮默认关闭，须配置词源并通过测试连接
+        this.wordSourceApiUrl = ''; // 空值表示未配置；仅接受 https origin，路径由同步实现拼接
+        this.wordSourceStatePassEnabled = false; // 默认 pass 不标色（现行规格）
+        this.wordSourceStateFuzzyEnabled = true; // 默认 fuzzy 标色（现行规格）
+        this.wordSourceStateNoEnabled = true; // 默认 no 标色（现行规格）
+        this.wordSourceStateMasteredEnabled = false; // 默认 mastered 不标色（现行规格）
+        this.wordSourceStatePassColor = WORD_SOURCE_DEFAULT_COLORS.pass;
+        this.wordSourceStateFuzzyColor = WORD_SOURCE_DEFAULT_COLORS.fuzzy;
+        this.wordSourceStateNoColor = WORD_SOURCE_DEFAULT_COLORS.no;
+        this.wordSourceStateMasteredColor = WORD_SOURCE_DEFAULT_COLORS.mastered;
         if (import.meta.env?.BROWSER !== 'userscript') this.personalCorrectionsEnabled = false;
         this.newApiUrl = DEFAULT_NEW_API_URL; // NewAPI 默认地址
         this.maxConcurrentTranslations = DEFAULT_MAX_CONCURRENT_TRANSLATIONS; // 默认最大并发数为10

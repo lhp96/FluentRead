@@ -62,6 +62,8 @@ vi.mock('@/src/features/full-page-translation/ui/translationIndicators', () => (
         node.appendChild(wrapper);
         return wrapper;
     },
+    clearLanguageSkipRetryTip: () => undefined,
+    insertLanguageSkipRetryTip: () => undefined,
     showTranslationRetryWait: vi.fn(),
 }));
 

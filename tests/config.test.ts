@@ -2238,6 +2238,28 @@ describe('统一配置存储', () => {
         expect(untrustedEndpointChange.token).toEqual({[service]: 'old-destination-secret'});
     });
 
+    it('词源服务 origin 变化时配置补丁会清除旧令牌，仅显式新令牌可绑定新服务', async () => {
+        const configStore = await loadConfigModule(storedConfig);
+        await configStore.configReady;
+        const current = normalizeConfig({...configStore.config, wordSourceApiUrl: 'https://source.example:9443', token: {wordSource: 'old-word-source-secret'}});
+        const equivalentOrigin = configStore.prepareConfigPatchRequest(
+            {wordSourceApiUrl: 'https://source.example:9443/'},
+            {wordSourceApiUrl: current.wordSourceApiUrl}, current, true);
+        expect(equivalentOrigin.token).toEqual({wordSource: 'old-word-source-secret'});
+        const moved = configStore.prepareConfigPatchRequest(
+            {wordSourceApiUrl: 'https://other.example:9443'},
+            {wordSourceApiUrl: current.wordSourceApiUrl}, current, true);
+        expect(moved.token).toEqual({});
+        const rotated = configStore.prepareConfigPatchRequest(
+            {wordSourceApiUrl: 'https://other.example:9443', token: {wordSource: 'new-word-source-secret'}},
+            {wordSourceApiUrl: current.wordSourceApiUrl, token: current.token}, current, true);
+        expect(rotated.token).toEqual({wordSource: 'new-word-source-secret'});
+        const untrusted = configStore.prepareConfigPatchRequest(
+            {wordSourceApiUrl: 'https://other.example:9443'},
+            {wordSourceApiUrl: current.wordSourceApiUrl}, current, false);
+        expect(untrusted.token).toEqual({wordSource: 'old-word-source-secret'});
+    });
+
     it('日常 destination patch 把派生 token 清理及其 CAS 基线发送给后台', async () => {
         const service = 'custom:wire-destination';
         const provider = {

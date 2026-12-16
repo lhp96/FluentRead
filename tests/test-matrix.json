@@ -446,6 +446,8 @@
       "tests/languageScripts.test.ts",
       "tests/languageStatistical.test.ts",
       "tests/languageIdentification.test.ts",
+      "tests/unknownEnglishSkip.test.ts",
+      "tests/languageSkipRetry.test.ts",
       "tests/shareCardCore.test.ts",
       "tests/shareCardRender.test.ts",
       "tests/shareCardRuntime.test.ts",
@@ -468,6 +470,12 @@
       "tests/webDavBackupClient.test.ts",
       "tests/requestHeaderRules.test.ts",
       "tests/vocabularyReencounter.test.ts",
+      "tests/wordSourceConfig.test.ts",
+      "tests/wordSourceSyncEngine.test.ts",
+      "tests/wordSourceBackgroundRuntime.test.ts",
+      "tests/wordSourceHighlight.test.ts",
+      "tests/wordSourceSettings.test.ts",
+      "tests/wordSourceMessages.test.ts",
       "tests/sentenceActionsMount.test.ts",
       "tests/freeOfficialWebProviders.test.ts",
       "tests/translationShortcutSettings.test.ts",
@@ -725,7 +733,10 @@
       "tests/useThemeMode.test.ts",
       "tests/useShadowTooltip.test.ts",
       "tests/popupLayoutEditorLifecycle.test.ts",
-      "tests/selectionPopupGeometry.test.ts"
+      "tests/selectionPopupGeometry.test.ts",
+      "tests/properties/languageSkip.properties.test.ts",
+      "tests/properties/wordSourceHighlight.properties.test.ts",
+      "tests/properties/wordSourceConfig.properties.test.ts"
     ],
     "functional": [
       "tests/affectedTests.test.ts",

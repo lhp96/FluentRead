@@ -24,6 +24,7 @@ import {getDeepLEndpoint} from './deepl';
 import {normalizeAzureEndpoint} from './azure';
 import type {ConfigCredentialField, ConfigCredentials} from './credentials';
 import type {Config} from './model';
+import {normalizeWordSourceApiUrl} from './wordSource';
 
 function canonicalFetchEndpoint(value: string): string {
     const endpoint = value.trim();
@@ -128,6 +129,7 @@ const FIXED_TRANSLATION_DESTINATIONS = new Set<string>([
 ]);
 
 function tokenCredentialDestination(config: Config, service: string, customEndpoint: (service: string) => string): string {
+    if (service === 'wordSource') return urlDestination(service, normalizeWordSourceApiUrl(config.wordSourceApiUrl));
     if (isCustomOpenAIProviderId(service)) {
         const proxy = config.proxy[service]?.trim();
         if (proxy) return urlDestination(service, proxy);

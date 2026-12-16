@@ -117,8 +117,8 @@ async function mountOptions(hash = '#settings-selection', ready = Promise.resolv
     nextSibling: () => null, querySelector: () => null, setScopeId: () => undefined,
     cloneNode: () => ({}), insertStaticContent: () => [{}, {}],
   });
-  type SearchResult = {id: string; sectionId: string; targetId?: string; panelId?: string; label: string; searchDescription: string};
-  let state!: {activeSection: string; query: string; activeItem: {id: string}; selectSection: (id: string, target?: string) => void; activePanel: string; activePanels: {id: string}[]; sectionPanels: {id: string}[]; contentComponentProps: LearningVisibilityProps & {activePanel?: string; initialTab?: string; onReload?: (tab: string) => void}; selectPanel: (id: string) => void; isGroupOpen: (index: number) => boolean; toggleGroup: (index: number) => void; settingsContentElement: {scrollTo: typeof scrollTo} | null; filteredResults: SearchResult[]; selectResult: (result: SearchResult) => Promise<void>};
+  type SearchResult = {id: string; sectionId: string; targetId?: string; panelId?: string; learningTab?: string; label: string; searchDescription: string};
+  let state!: {activeSection: string; query: string; activeItem: {id: string}; selectSection: (id: string, target?: string) => void; activePanel: string; activePanels: {id: string}[]; sectionPanels: {id: string}[]; contentComponentProps: LearningVisibilityProps & {activePanel?: string; initialTab?: string; requestedTab?: string; onReload?: (tab: string) => void}; selectPanel: (id: string) => void; isGroupOpen: (index: number) => boolean; toggleGroup: (index: number) => void; settingsContentElement: {scrollTo: typeof scrollTo} | null; filteredResults: SearchResult[]; selectResult: (result: SearchResult) => Promise<void>};
   const app = renderer.createApp({
     setup: () => () => runtime.h(component, {
       ...recovery?.props,
@@ -142,6 +142,20 @@ async function mountOptions(hash = '#settings-selection', ready = Promise.resolv
   };
   return {state, location, navigateHash, replaceState, historyPort, scrollTo, windowScrollTo, addEventListener, removeEventListener, mediaAdd, mediaRemove, unsubscribeConfig, theme, skin, font, registerAppearance, releaseAppearance, i18n};
 }
+
+describe('OptionsApp word-source search routing', () => {
+  it('selects the learning tab for a word-source hit and clears the target on the next navigation', async () => {
+    const {state} = await mountOptions('#settings-general', Promise.resolve(), undefined, undefined, 'chrome', 'zh-CN');
+    state.query = '词源同步';
+    const hit = state.filteredResults.find(result => result.id === 'settings-word-source');
+    expect(hit).toBeDefined();
+    await state.selectResult(hit!);
+    expect(state.activeSection).toBe('settings-vocabulary');
+    expect(state.contentComponentProps.requestedTab).toBe('wordSource');
+    await state.selectResult({id: 'settings-word-source', sectionId: 'settings-vocabulary', targetId: '', learningTab: undefined, label: '', searchDescription: ''});
+    expect(state.contentComponentProps.requestedTab).toBe('');
+  });
+})
 
 describe('OptionsApp language recovery search with actual UI messages', () => {
   const languageTargets = ['default-target-language', 'excluded-languages'];

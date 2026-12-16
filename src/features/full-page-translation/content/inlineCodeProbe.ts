@@ -5,7 +5,7 @@
  * 模块边界：仅提供无 DOM 副作用的整句试探函数，不持有会话槽缓存或修改网页节点；调用方负责骨架编码与解码校验。
  */
 import {config} from '@/src/services/config/store';
-import {shouldSkipTranslationForTarget} from '@/src/core/language/detect';
+import {shouldSkipTranslationForTarget, shouldSkipUnknownEnglishForTarget} from '@/src/core/language/detect';
 import {identifyTextLanguage} from '@/src/core/language/identify';
 import {protectGlossaryText} from '@/src/core/glossary';
 import {matchCommonWebTerms} from '@/src/core/glossary/commonWebTerms';
@@ -79,8 +79,10 @@ export async function tryTranslateInlineCodeSentence(
         return entries.some(entry => protectGlossaryText(source, [entry]).tokens.length > 0);
     };
     if (glossaryRequiresProtection()) return null;
-    if (shouldSkipTranslationForTarget(detectionText, snapshot.targetLanguage, snapshot.excludedLanguages)
-        || await shouldSkipTranslationWithEvidence(detectionText, snapshot.targetLanguage, snapshot.excludedLanguages, signal)) {
+    if (!snapshot.forceLanguageTranslation
+        && (shouldSkipTranslationForTarget(detectionText, snapshot.targetLanguage, snapshot.excludedLanguages)
+            || shouldSkipUnknownEnglishForTarget(detectionText, snapshot.targetLanguage, snapshot.excludedLanguages)
+            || await shouldSkipTranslationWithEvidence(detectionText, snapshot.targetLanguage, snapshot.excludedLanguages, signal))) {
         throwIfAborted(signal);
         onLanguageSkipped?.();
         return null;

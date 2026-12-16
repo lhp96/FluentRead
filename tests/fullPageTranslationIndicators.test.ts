@@ -1,6 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {parseHTML} from 'linkedom';
 import type {CompositeTranslationProvider} from '@/src/core/config/compositeTranslation';
+import pageStyles from '@/src/app/content/page.css?inline';
 
 const mocks = vi.hoisted(() => ({
   config: {animations: true, translationLoadingStyle: 'minimal', service: 'deepseek', customOpenAIProviders: [] as Array<{
@@ -19,7 +20,9 @@ vi.mock('@/src/core/config/catalog', () => ({
 vi.mock('@/src/features/page-notice/public', () => ({showPageNotice: mocks.showPageNotice}));
 
 import {
+  clearLanguageSkipRetryTip,
   insertFailedTip,
+  insertLanguageSkipRetryTip,
   insertLoadingSpinner,
 } from '@/src/features/full-page-translation/ui/translationIndicators';
 import {
@@ -28,6 +31,11 @@ import {
   scheduleTranslationLoadingIndicator,
 } from '@/src/features/full-page-translation/content/loadingIndicator';
 import {beginTranslation, getTranslationState, restoreTranslation, markTranslationComplete} from '@/src/features/full-page-translation/content/state';
+import {
+  clearOrphanedTranslationArtifacts,
+  normalizeOrphanedTranslationOwner,
+} from '@/src/features/full-page-translation/content/orphanArtifacts';
+import {forAll} from './helpers/property';
 
 const originalDocument = globalThis.document;
 const originalWindow = globalThis.window;
@@ -321,4 +329,132 @@ describe('全文翻译节点状态指示', () => {
     expect(staticSpinner.getAttribute('data-fr-motion')).toBe('static');
     expect(staticSpinner.classList.contains('static')).toBe(false);
   });
+});
+
+describe('unknown 英语跳过的单键重试控件', () => {
+  it('只创建一个重试按钮，不带错误原因，也不把宿主标成失败', () => {
+    const target = document.getElementById('target')!;
+    const retry = vi.fn(() => true);
+    const wrapper = insertLanguageSkipRetryTip(target, retry);
+    expect(wrapper.hasAttribute('data-fr-language-skip-retry')).toBe(true);
+    expect(wrapper.querySelectorAll('.fluent-read-retry')).toHaveLength(1);
+    expect(wrapper.querySelector('.fluent-read-reason')).toBeNull();
+    expect(target.hasAttribute('data-fr-translation-failed')).toBe(false);
+    wrapper.querySelector<HTMLElement>('.fluent-read-retry')!.click();
+    expect(retry).toHaveBeenCalledOnce();
+    expect(wrapper.isConnected).toBe(false);
+  });
+
+  it('重试被拒绝时保留按钮，再次插入不会叠加旧按钮，清理会移除控件', () => {
+    const target = document.getElementById('target')!;
+    const retry = vi.fn(() => false);
+    const first = insertLanguageSkipRetryTip(target, retry);
+    first.querySelector<HTMLElement>('.fluent-read-retry')!.click();
+    expect(retry).toHaveBeenCalledOnce();
+    expect(first.isConnected).toBe(true);
+    insertLanguageSkipRetryTip(target, () => undefined);
+    expect(target.querySelectorAll('.fluent-read-retry-wrapper')).toHaveLength(1);
+    clearLanguageSkipRetryTip(target);
+    expect(target.querySelectorAll('.fluent-read-retry-wrapper')).toHaveLength(0);
+  });
+
+  it('重试按钮可键盘触发且链接内不创建嵌套的按钮语义', () => {
+    document.body.innerHTML = '<a id="target" href="https://example.com/destination">Read more</a>';
+    const target = document.getElementById('target')!;
+    const hostClick = vi.fn();
+    target.addEventListener('click', hostClick);
+    const retry = vi.fn();
+    const wrapper = insertLanguageSkipRetryTip(target, retry);
+    const action = wrapper.querySelector<HTMLElement>('.fluent-read-retry')!;
+    expect(action.getAttribute('role')).toBeNull();
+    const click = dispatchCancelableClick(action);
+    expect(click.defaultPrevented).toBe(true);
+    expect(hostClick).not.toHaveBeenCalled();
+    expect(retry).toHaveBeenCalledOnce();
+    expect(wrapper.isConnected).toBe(false);
+  });
+
+  it('property: 任意重复插入/点击序列始终最多一个单键重试；返回 false 的点击永不移除控件', async () => {
+    await forAll('单键重试控件重复序列', {
+      seed: 0x1D1C470,
+      runs: 24,
+      make: random => Array.from({length: random.int(1, 8)}, () => ({
+        result: random.pick([false, true, undefined] as const),
+        click: random.bool(0.7),
+      })),
+    }, steps => {
+      const target = document.getElementById('target')!;
+      target.replaceChildren(document.createTextNode('查看更多'));
+      let wrapper = insertLanguageSkipRetryTip(target, () => false);
+      for (const step of steps) {
+        if (step.click) {
+          const previous = wrapper;
+          // 用一个当次返回值的独立 wrapper 验证 true/undefined 移除、false 保留的既有契约。
+          wrapper = insertLanguageSkipRetryTip(target, () => step.result);
+          expect(previous.isConnected).toBe(false);
+          wrapper.querySelector<HTMLElement>('.fluent-read-retry')!.click();
+          expect(wrapper.isConnected).toBe(step.result === false);
+          wrapper = insertLanguageSkipRetryTip(target, () => false);
+        } else {
+          wrapper = insertLanguageSkipRetryTip(target, () => false);
+        }
+        expect(target.querySelectorAll('.fluent-read-retry-wrapper')).toHaveLength(1);
+        expect(target.querySelectorAll('.fluent-read-retry')).toHaveLength(1);
+        expect(target.querySelector('.fluent-read-reason')).toBeNull();
+      }
+      // 最后状态永远只有新生成的单键控件，不带原因按钮。
+      expect(target.querySelectorAll('.fluent-read-retry-wrapper')).toHaveLength(1);
+      expect(target.querySelector('.fluent-read-reason')).toBeNull();
+      expect(target.hasAttribute('data-fr-translation-failed')).toBe(false);
+    });
+  });
+
+  it('property: 孤儿 owner 清理保留语言跳过控件，恢复原文清理才移除它', async () => {
+    await forAll('语言跳过控件孤儿生命周期', {
+      seed: 0x0B9A,
+      runs: 16,
+      make: random => random.int(1, 5),
+    }, insertions => {
+      const target = document.getElementById('target')!;
+      target.replaceChildren(document.createTextNode('查看更多'));
+      for (let index = 0; index < insertions; index += 1) insertLanguageSkipRetryTip(target, () => false);
+      expect(target.querySelectorAll('[data-fr-language-skip-retry]')).toHaveLength(1);
+      normalizeOrphanedTranslationOwner(target);
+      expect(target.querySelectorAll('[data-fr-language-skip-retry]')).toHaveLength(1);
+      expect(target.querySelectorAll('.fluent-read-retry')).toHaveLength(1);
+      clearOrphanedTranslationArtifacts(target);
+      expect(target.querySelector('[data-fr-language-skip-retry]')).toBeNull();
+      expect(target.textContent).toBe('查看更多');
+    });
+  });
+});
+
+describe('重试按钮尺寸与居中', () => {
+    const cssRule = (selector: string): string => {
+        const start = pageStyles.indexOf(`${selector} {`);
+        expect(start).toBeGreaterThanOrEqual(0);
+        return pageStyles.slice(start, pageStyles.indexOf('}', start));
+    };
+
+    it('单键与双键共用的 wrapper 垂直居中，按钮字体和高度有上限', () => {
+        const wrapperRule = cssRule('.fluent-read-retry-wrapper');
+        expect(wrapperRule).toContain('align-items: center !important;');
+        expect(wrapperRule).toContain('vertical-align: middle !important;');
+        expect(wrapperRule).toContain('font-size: clamp(12px, 0.88em, 14px) !important;');
+        const actionRule = cssRule('.fluent-read-failure-action');
+        expect(actionRule).toContain('box-sizing: border-box !important;');
+        expect(actionRule).toContain('max-height: 28px !important;');
+        expect(actionRule).toContain('font-size: 1em !important;');
+    });
+
+    it('单独重试和重试加错误原因都使用同一套受限控件样式', () => {
+        const single = document.getElementById('target')!;
+        expect(insertLanguageSkipRetryTip(single, vi.fn()).querySelectorAll('.fluent-read-failure-action')).toHaveLength(1);
+        single.replaceChildren();
+        const double = document.getElementById('target')!;
+        expect(insertFailedTip(double, 'quota exceeded', vi.fn()).querySelectorAll('.fluent-read-failure-action')).toHaveLength(2);
+        for (const selector of ['.fluent-read-retry', '.fluent-read-reason']) {
+            expect(double.querySelector(selector)?.classList.contains('fluent-read-failure-action')).toBe(true);
+        }
+    });
 });

@@ -24,6 +24,8 @@ export interface FullPageTranslationConfigSnapshot {
     sourceLanguage: string;
     targetLanguage: string;
     excludedLanguages?: readonly string[];
+    /** 仅用于用户明确点击“重试”后的单次强制请求：绕过语言跳过，不冻结到会话配置。 */
+    forceLanguageTranslation?: boolean;
     useCache: boolean;
     enableAIContext: boolean;
     enableAIMultiSegment: boolean;

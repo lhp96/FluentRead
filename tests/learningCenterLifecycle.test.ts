@@ -18,7 +18,7 @@ afterEach(async () => {
 })
 
 // 直接导入实际客户端 SFC，覆盖率归因到生产源码；只替换浏览器、配置、展示与异步模块边界。
-async function mountLearning(initialTab?: string, options: {listGate?: Tab; browser?: string; parentGate?: Promise<void>; parentVisibility?: boolean; configReady?: Promise<void>; useMaterialLoader?: boolean; floatingTooltip?: boolean} = {}) {
+async function mountLearning(initialTab?: string, options: {listGate?: Tab; browser?: string; parentGate?: Promise<void>; parentVisibility?: boolean; configReady?: Promise<void>; useMaterialLoader?: boolean; floatingTooltip?: boolean; requestedTab?: string} = {}) {
   const {window, document} = parseHTML('<html><body></body></html>')
   if (options.floatingTooltip) (window as unknown as Record<string, unknown>).getComputedStyle = () => ({})
   else delete (window as unknown as Record<string, unknown>).getComputedStyle
@@ -31,7 +31,7 @@ async function mountLearning(initialTab?: string, options: {listGate?: Tab; brow
   const frames = new Map<number, FrameRequestCallback>();let frame = 0
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {frames.set(++frame, callback);return frame})
   vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
-  const language = runtime.ref('zh-CN'), shown = runtime.ref(true), paneVisible = runtime.ref(true), props = runtime.reactive({initialTab})
+  const language = runtime.ref('zh-CN'), shown = runtime.ref(true), paneVisible = runtime.ref(true), props = runtime.reactive({initialTab, requestedTab: options.requestedTab})
   const configListeners = new Set<(value: any) => void>(), clientErrors: unknown[] = [], navigations: string[] = [], reloads: string[] = []
   const listGate = deferred<Record<string, unknown>>(), writeGate = deferred<Record<string, unknown>>()
   let pendingWrite = false, stopped = false, heldList = options.listGate
@@ -74,6 +74,7 @@ async function mountLearning(initialTab?: string, options: {listGate?: Tab; brow
   const savedVisibility:Array<(() => boolean) | undefined>=[]
   const saved = runtime.defineComponent({props:['isVisible'],setup: (props, {emit}) => {savedVisibility.push(props.isVisible);return () => runtime.h('section', {class: 'saved-display-port','data-visible':String(props.isVisible?.())},
     runtime.h('button', {onClick: () => emit('navigate', 'settings-data')}, 'Saved navigate'))}})
+  const wordSource = runtime.defineComponent({setup: () => () => runtime.h('section', {class: 'wordsource-display-port'})})
   const materialMount = vi.fn()
   const material = runtime.defineComponent({setup: (_, {emit}) => {materialMount();return () => runtime.h('section', {class: 'material-display-port'}, [
     runtime.h('button', {onClick: () => emit('open-tab', 'memory')}, 'Open notes'),
@@ -88,6 +89,7 @@ async function mountLearning(initialTab?: string, options: {listGate?: Tab; brow
   vi.doMock('../src/ui/i18n', () => i18n)
   vi.doMock('../src/services/config/store', () => store)
   vi.doMock('../src/platform/browser/capabilities', () => ({browserCapabilities: {browser: options.browser ?? 'chrome'}}))
+  vi.doMock('../src/features/wordSource/ui/public', () => ({WordSourceHighlightSettings: wordSource}))
   vi.doMock('../src/features/vocabulary/ui/public', () => options.useMaterialLoader
     ? {VocabularyBook: saved, MaterialWorkspace: material, loadMaterialWorkspace: async () => material}
     : {VocabularyBook: saved, MaterialWorkspace: material})
@@ -205,7 +207,7 @@ describe('LearningCenter actual client pane loading and lifetime', () => {
   })
   it.each(['chrome', 'firefox'])('retains the extension materials direct entry and later route on %s', async browser => {
     const h = await mountLearning('materials', {browser})
-    expect(h.host.querySelectorAll('[role="radio"]')).toHaveLength(4)
+    expect(h.host.querySelectorAll('[role="radio"]')).toHaveLength(5)
     expect(h.host.querySelector('.material-display-port')).not.toBeNull()
     expect(h.materialMount).toHaveBeenCalledOnce()
     h.props.initialTab = 'saved';await h.settle()
@@ -339,9 +341,10 @@ describe('LearningCenter actual client pane loading and lifetime', () => {
     h.key(savedTab, 'Enter');await h.settle()
     h.key(savedTab, 'End');h.key(savedTab, 'Home');vi.advanceTimersByTime(20);await h.settle()
     h.key(savedTab, 'ArrowLeft');vi.advanceTimersByTime(20);await h.settle()
-    expect(h.host.querySelector('[data-option-index="3"][aria-checked="true"]')).not.toBeNull()
-    const memoryTab = h.host.querySelector<HTMLElement>('[data-option-index="3"]')!
-    h.key(memoryTab, 'ArrowRight');memoryTab.blur();vi.advanceTimersByTime(20);await h.settle()
+    // 末位标签现在是词源栏目（扩展构建索引 4），方向键从末位回绕到首位
+    expect(h.host.querySelector('[data-option-index="4"][aria-checked="true"]')).not.toBeNull()
+    const lastTab = h.host.querySelector<HTMLElement>('[data-option-index="4"]')!
+    h.key(lastTab, 'ArrowRight');lastTab.blur();vi.advanceTimersByTime(20);await h.settle()
     expect(h.host.querySelector('[data-option-index="0"][aria-checked="true"]')).not.toBeNull()
     h.stop();expect(h.configListeners.size).toBe(0)
   })
@@ -512,5 +515,52 @@ describe('LearningCenter saved visibility forwarding without an outer getter',()
     await h.settle();
     expect(h.host.querySelector('.material-display-port')).not.toBeNull();
     expect(h.warnings).toEqual([]);expect(h.clientErrors).toEqual([]);
+  })
+})
+
+describe('LearningCenter word source pane', () => {
+  it('enters the word source tab in extension browsers and falls back to saved under userscript', async () => {
+    const h = await mountLearning('wordSource', {browser: 'chrome'})
+    await h.settle()
+    expect(h.host.querySelectorAll('[role="radio"]')).toHaveLength(5)
+    expect(h.host.querySelector('[data-option-index="4"][aria-checked="true"]')).not.toBeNull()
+    expect(h.host.querySelector('.wordsource-display-port')).not.toBeNull()
+    h.props.initialTab = 'saved'; await h.settle()
+    expect(h.host.querySelector('.saved-display-port')).not.toBeNull()
+    h.props.initialTab = 'wordSource'; await h.settle()
+    expect(h.host.querySelector('.wordsource-display-port')).not.toBeNull()
+    expect(h.warnings).toEqual([]); expect(h.clientErrors).toEqual([])
+  })
+  it('resolves an unreachable word source route to saved under userscript', async () => {
+    const h = await mountLearning('wordSource', {browser: 'userscript'})
+    await h.settle()
+    expect(h.host.querySelector('.saved-display-port')).not.toBeNull()
+    expect(h.host.querySelector('.wordsource-display-port')).toBeNull()
+    expect(h.host.querySelectorAll('[role="radio"]')).toHaveLength(3)
+    expect(h.warnings).toEqual([]); expect(h.clientErrors).toEqual([])
+  })
+  it('switches to the requested word source tab and ignores unknown or userscript requests', async () => {
+    const h = await mountLearning(undefined, {browser: 'chrome'})
+    await h.settle()
+    expect(h.host.querySelector('.saved-display-port')).not.toBeNull()
+    h.props.requestedTab = 'wordSource'; await h.settle()
+    expect(h.host.querySelector('.wordsource-display-port')).not.toBeNull()
+    h.props.requestedTab = 'saved'; await h.settle()
+    expect(h.host.querySelector('.saved-display-port')).not.toBeNull()
+    h.props.requestedTab = 'invalid'; await h.settle()
+    expect(h.host.querySelector('.saved-display-port')).not.toBeNull()
+    const u = await mountLearning(undefined, {browser: 'userscript'})
+    await u.settle()
+    u.props.requestedTab = 'wordSource'; await u.settle()
+    expect(u.host.querySelector('.saved-display-port')).not.toBeNull()
+    expect(u.host.querySelector('.wordsource-display-port')).toBeNull()
+    expect(u.warnings).toEqual([]); expect(u.clientErrors).toEqual([])
+  })
+  it('opens the requested word source tab on first mount', async () => {
+    const h = await mountLearning(undefined, {browser: 'chrome', requestedTab: 'wordSource'})
+    await h.settle()
+    expect(h.host.querySelector('.wordsource-display-port')).not.toBeNull()
+    expect(h.host.querySelector('[data-option-index="4"][aria-checked="true"]')).not.toBeNull()
+    expect(h.warnings).toEqual([]); expect(h.clientErrors).toEqual([])
   })
 })

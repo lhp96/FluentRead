@@ -10,7 +10,7 @@
  */
 import {hasDistinctTargetTranslation as hasDistinctTranslation} from '@/src/core/translation/targetResult';
 import {translateText} from '@/src/services/translation/client';
-import {shouldSkipChineseTargetParagraph, shouldSkipTranslationForTarget} from '@/src/core/language/detect';
+import {shouldSkipChineseTargetParagraph, shouldSkipTranslationForTarget, shouldSkipUnknownEnglishForTarget} from '@/src/core/language/detect';
 import {createSnapshotTranslateOptions, type FullPageTranslationConfigSnapshot} from './translationRequest';
 import {registerPageTitleTranslationView} from './pageTitleSource';
 
@@ -56,7 +56,8 @@ async function translateCurrentTitle(active: TitleTranslationState): Promise<voi
     // 与正文一致：已是目标语言或命中会话排除列表的标题不再发请求；
     // 中文目标下含连续汉字正文的标题同样保留原文，不再翻一遍中文。
     if (shouldSkipTranslationForTarget(body, active.snapshot.targetLanguage, active.snapshot.excludedLanguages)
-        || shouldSkipChineseTargetParagraph(body, active.snapshot.targetLanguage)) return;
+        || shouldSkipChineseTargetParagraph(body, active.snapshot.targetLanguage)
+        || shouldSkipUnknownEnglishForTarget(body, active.snapshot.targetLanguage, active.snapshot.excludedLanguages)) return;
 
     let translated: string;
     try {

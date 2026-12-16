@@ -244,6 +244,15 @@
     "调整隐私防护、缓存、并发、限流和重试；不确定时建议保留默认值": "Adjust privacy protection, cache, concurrency, rate limits, and retries; keep defaults if unsure",
     "隐私防护、脱敏、敏感信息、缓存、缓存容量、存储大小、缓存条数、缓存上限、缓存阈值、清空缓存、清除缓存、LRU、并发、限流、重试、超时、timeout、性能、资源占用": "Privacy protection, redaction, PII, sensitive info, cache, cache size, cache entries, clear cache, LRU, concurrency, rate limit, retry, timeout, performance",
     "备份、恢复、云同步、WebDAV、Google Drive、最近修改、自动设置快照、六小时、差异、迁移、单词本、模型用量、导出与导入": "Backup, restore, cloud sync, WebDAV, Google Drive, recent changes, automatic snapshots, six hours, diff, migration, vocabulary, model usage, export, import",
-    "全文翻译、AI 智能上下文、AI 多段翻译、翻译进度面板、页面识别、全部节点、网页标题、侧栏、段落处理、最少字符数、长段落换行、鼠标悬浮翻译、局部翻译、快捷方案、阅读辅助、双语逐句高亮、个人校订、段落复制、不翻译的语言、跳过语言、排除语言、自定义快捷键": "Full-page translation, AI smart context, multi-segment, progress panel, page recognition, all nodes, page title, sidebar, paragraph handling, hover translation, section translation, quick profiles, reading assistance, sentence highlight, smart highlight, personal corrections, paragraph copy, excluded languages, shortcuts"
+    "全文翻译、AI 智能上下文、AI 多段翻译、翻译进度面板、页面识别、全部节点、网页标题、侧栏、段落处理、最少字符数、长段落换行、鼠标悬浮翻译、局部翻译、快捷方案、阅读辅助、双语逐句高亮、个人校订、段落复制、不翻译的语言、跳过语言、排除语言、自定义快捷键": "Full-page translation, AI smart context, multi-segment, progress panel, page recognition, all nodes, page title, sidebar, paragraph handling, hover translation, section translation, quick profiles, reading assistance, sentence highlight, smart highlight, personal corrections, paragraph copy, excluded languages, shortcuts",
+    "词源服务地址": "Word source service address",
+    "词源 pass 标色": "Highlight known words",
+    "词源 fuzzy 标色": "Highlight fuzzy words",
+    "词源 no 标色": "Highlight unknown words",
+    "词源 mastered 标色": "Highlight mastered words",
+    "词源 pass 颜色": "Known words colour",
+    "词源 fuzzy 颜色": "Fuzzy words colour",
+    "词源 no 颜色": "Unknown words colour",
+    "词源 mastered 颜色": "Mastered words colour"
   }
 }

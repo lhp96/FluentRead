@@ -37,6 +37,7 @@ import {
     resolveParagraphCopyHotkey,
 } from '../paragraphCopy';
 import {inputBoxTranslationTriggerHotkey, normalizeQuickTranslationProfiles} from '../quickTranslation';
+import {normalizeWordSourceApiUrl, normalizeWordSourceColor, WORD_SOURCE_DEFAULT_COLORS} from '../wordSource';
 import {
     DEFAULT_SECTION_TRANSLATION_HOTKEY,
     normalizeCustomSectionTranslationHotkey,
@@ -221,6 +222,17 @@ function normalizeSelectionAndTts(normalized: Config, source: Partial<Config>): 
         normalized.vocabularyBookEnabled = false;
     }
     if (typeof normalized.vocabularyReencounterEnabled !== 'boolean') normalized.vocabularyReencounterEnabled = false;
+    // 生词高亮（词源同步）：布尔缺省按规格默认；apiUrl 仅收 https origin；颜色仅收 #rrggbb，非法回退默认。
+    if (typeof normalized.wordSourceHighlightEnabled !== 'boolean') normalized.wordSourceHighlightEnabled = false;
+    if (typeof normalized.wordSourceStatePassEnabled !== 'boolean') normalized.wordSourceStatePassEnabled = false;
+    if (typeof normalized.wordSourceStateFuzzyEnabled !== 'boolean') normalized.wordSourceStateFuzzyEnabled = true;
+    if (typeof normalized.wordSourceStateNoEnabled !== 'boolean') normalized.wordSourceStateNoEnabled = true;
+    if (typeof normalized.wordSourceStateMasteredEnabled !== 'boolean') normalized.wordSourceStateMasteredEnabled = false;
+    normalized.wordSourceApiUrl = normalizeWordSourceApiUrl(source.wordSourceApiUrl);
+    normalized.wordSourceStatePassColor = normalizeWordSourceColor(source.wordSourceStatePassColor, WORD_SOURCE_DEFAULT_COLORS.pass);
+    normalized.wordSourceStateFuzzyColor = normalizeWordSourceColor(source.wordSourceStateFuzzyColor, WORD_SOURCE_DEFAULT_COLORS.fuzzy);
+    normalized.wordSourceStateNoColor = normalizeWordSourceColor(source.wordSourceStateNoColor, WORD_SOURCE_DEFAULT_COLORS.no);
+    normalized.wordSourceStateMasteredColor = normalizeWordSourceColor(source.wordSourceStateMasteredColor, WORD_SOURCE_DEFAULT_COLORS.mastered);
     if (import.meta.env?.BROWSER !== 'userscript') normalized.personalCorrectionsEnabled = source.personalCorrectionsEnabled === true;
     else delete (normalized as Partial<Config>).personalCorrectionsEnabled;
 }

@@ -24,6 +24,7 @@ import {mimoRetirementLegacyText} from './mimoRetirement';
 import {pdfReadingMessages} from './pdfReading';
 import {informationHighlightMessages} from './informationHighlight';
 import reencounterText from './reencounter/ko-KR.json';
+import wordSourceText from './wordSource/ko-KR.json';
 import settingsCopyText from './settings-copy/ko-KR.json';
 import brandTaglines from './brand-taglines.json';
 import googleDriveText from './google-drive/ko-KR.json';
@@ -94,6 +95,7 @@ export const koKRMessages: Record<keyof typeof enUSMessages, string> = {
     ...pdfReadingMessages['ko-KR'],
     ...informationHighlightMessages['ko-KR'],
     ...reencounterText,
+    ...wordSourceText,
     ...settingsCopyText.messages,
     "settings.headers.title": "출처 요청 헤더 제거",
     "settings.headers.help": "정확히 일치하는 호스트(하위 도메인 제외)의 백그라운드 요청에만 적용됩니다",
@@ -2302,6 +2304,11 @@ const koKRLegacyTextBase: Readonly<Record<string, string>> = {
 };
 
 export const koKRLegacyText: Readonly<Record<string, string>> = {
+    '生词高亮（词源同步）': '단어 하이라이트(단어 소스 동기화)',
+    '词源四状态颜色标注': '단어 소스 4상태 색 표시',
+    '把自建词源里的词按记忆状态标在网页英文与扩展译文上': '자체 단어 소스의 단어를 암기 상태에 따라 페이지 영어와 확장 번역에 색으로 표시합니다',
+    '以自建词源服务为唯一词源：后台定时同步，四状态四色高亮，请求日志可查看': '자체 단어 소스가 유일한 소스: 백그라운드 주기 동기화, 4상태 4색 하이라이트, 요청 로그 열람',
+    '生词高亮、词源同步、词源、生词、高亮、四状态、颜色、测试连接、立即刷新、请求日志、同步缓存、单词标注、划词高亮': '단어 하이라이트, 단어 소스 동기화, 단어 소스, 새 단어, 하이라이트, 4상태, 색, 연결 테스트, 지금 새로 고침, 요청 로그, 동기화 캐시, 단어 표시',
     ...sectionTranslationRulesLegacyText['ko-KR'],
     ...googleDriveText.legacy,
     ...compositeTranslationLegacyText['ko-KR'],

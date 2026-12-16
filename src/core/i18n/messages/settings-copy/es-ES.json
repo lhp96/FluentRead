@@ -244,6 +244,15 @@
     "隐私防护、脱敏、敏感信息、缓存、缓存容量、存储大小、缓存条数、缓存上限、缓存阈值、清空缓存、清除缓存、LRU、并发、限流、重试、超时、timeout、性能、资源占用": "Privacidad, ocultación, datos sensibles, caché, capacidad, entradas, vaciar caché, LRU, concurrencia, límite, reintento, tiempo de espera, rendimiento",
     "导出备份、云同步与历史": "Copia, sincronización y historial",
     "备份、恢复、云同步、WebDAV、Google Drive、最近修改、自动设置快照、六小时、差异、迁移、单词本、模型用量、导出与导入": "Copia de seguridad, restaurar, sincronización en la nube, WebDAV, Google Drive, cambios recientes, instantáneas, diferencias, migración, vocabulario, uso, exportar, importar",
-    "全文翻译、AI 智能上下文、AI 多段翻译、翻译进度面板、页面识别、全部节点、网页标题、侧栏、段落处理、最少字符数、长段落换行、鼠标悬浮翻译、局部翻译、快捷方案、阅读辅助、双语逐句高亮、个人校订、段落复制、不翻译的语言、跳过语言、排除语言、自定义快捷键": "Traducción completa, contexto IA, multisegmento, progreso, reconocimiento, todos los nodos, título, barra lateral, párrafos, cursor, secciones, perfiles rápidos, lectura, resaltado, correcciones personales, copia, idiomas excluidos, atajos"
+    "全文翻译、AI 智能上下文、AI 多段翻译、翻译进度面板、页面识别、全部节点、网页标题、侧栏、段落处理、最少字符数、长段落换行、鼠标悬浮翻译、局部翻译、快捷方案、阅读辅助、双语逐句高亮、个人校订、段落复制、不翻译的语言、跳过语言、排除语言、自定义快捷键": "Traducción completa, contexto IA, multisegmento, progreso, reconocimiento, todos los nodos, título, barra lateral, párrafos, cursor, secciones, perfiles rápidos, lectura, resaltado, correcciones personales, copia, idiomas excluidos, atajos",
+    "词源服务地址": "Dirección del servicio de fuente de palabras",
+    "词源 pass 标色": "Resaltado de palabras conocidas",
+    "词源 fuzzy 标色": "Resaltado de palabras difusas",
+    "词源 no 标色": "Resaltado de palabras desconocidas",
+    "词源 mastered 标色": "Resaltado de palabras dominadas",
+    "词源 pass 颜色": "Color de palabras conocidas",
+    "词源 fuzzy 颜色": "Color de palabras difusas",
+    "词源 no 颜色": "Color de palabras desconocidas",
+    "词源 mastered 颜色": "Color de palabras dominadas"
   }
 }

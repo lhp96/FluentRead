@@ -18,6 +18,7 @@ import type {ContentScriptContext} from 'wxt/utils/content-script-context';
 import type {Config} from '@/src/core/config/model';
 import type {ReencounterState} from '@/src/features/vocabulary/content/reencounterState';
 import type {ReencounterOccurrence} from '@/src/features/vocabulary/content/readingText';
+import {forAll} from './helpers/property';
 
 const ports = vi.hoisted(() => ({
     config: {vocabularyReencounterEnabled: true, interfaceSkin: 'default', interfaceFont: 'system', theme: 'light'},
@@ -26,6 +27,7 @@ const ports = vi.hoisted(() => ({
     scanner: {setEntries: vi.fn(), dispose: vi.fn()}, writingMounted: false,
     mountWriting: vi.fn(), unmountWriting: vi.fn(), setLanguage: vi.fn(), language: undefined as unknown as Vue.Ref<string>,
     mountCorrections: vi.fn(), unmountCorrections: vi.fn(),
+    mountWordSource: vi.fn(), unmountWordSource: vi.fn(),
     mountMaterial: vi.fn(), unmountMaterial: vi.fn(),
     shareCardMounted: false, mountShareCard: vi.fn(), unmountShareCard: vi.fn(),
     appearance: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), reload: vi.fn(),
@@ -41,6 +43,7 @@ vi.mock('webextension-polyfill', () => ({default: {extension: ports.extension, i
 vi.mock('@/src/platform/shadow-ui', () => ({createVueShadowUi: ports.createReencounterUi}));
 vi.mock('@/src/features/vocabulary/ui/ReencounterPanel.vue', () => ({default: {name: 'ReencounterPanelPort'}}));
 vi.mock('@/src/features/vocabulary/content/scanner', () => ({installReencounterScanner: ports.installScanner}));
+vi.mock('@/src/features/wordSource/content/public', () => ({mountWordSourceHighlight: ports.mountWordSource, unmountWordSourceHighlight: ports.unmountWordSource}));
 vi.mock('@/src/services/config/store', () => ({config: ports.config, requestConfigPatch: ports.patch, subscribeConfig: ports.subscribe}));
 vi.mock('@/src/features/writing-assistant/public', () => ({mountWritingAssistant: ports.mountWriting,
     unmountWritingAssistant: ports.unmountWriting, isWritingAssistantMounted: () => ports.writingMounted,
@@ -57,7 +60,12 @@ vi.mock('@/src/features/share-card/public', () => ({
     isShareCardMounted: () => ports.shareCardMounted,
 }));
 
-import {createLearningContentFeatures} from '@/src/app/content/learningFeatures';
+import {createLearningContentFeatures, mountLazyWordSourceHighlight, unmountLazyWordSourceHighlight} from '@/src/app/content/learningFeatures';
+import {readVisibleTranslationRoot} from '@/src/features/full-page-translation/content/public';
+import {
+    finishFullPageTranslationProgress, getFullPageTranslationProgress,
+    startFullPageTranslationProgress, updateFullPageTranslationProgress,
+} from '@/src/features/full-page-translation/progress';
 import {createContentFeatureRegistry, type ContentFeatureRegistry} from '@/src/app/content/featureRegistry';
 import {resolveBrowserCapabilities} from '@/src/platform/browser/capabilities';
 import {mountVocabularyReencounter, unmountVocabularyReencounter} from '@/src/features/vocabulary/content/public';
@@ -103,6 +111,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
     registry?.unmountAll(); registry = undefined;
+    finishFullPageTranslationProgress(getFullPageTranslationProgress().sessionId);
     unmountVocabularyReencounter(); app?.unmount(); app = undefined;
     await settle(); vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
@@ -181,7 +190,7 @@ function loadClientComponent(file: 'src/ui/components/UiLanguageOnboarding.vue' 
 }
 function element(selector: string) {const node = document.querySelector(selector); expect(node, selector).not.toBeNull(); return node!;}
 function click(selector: string) {const callback = events.get(element(selector))?.onClick; expect(callback).toBeTypeOf('function'); return (callback as () => unknown)();}
-function learning(config: {on: boolean; writing: {enabled: boolean}; personalCorrectionsEnabled?: boolean}, browser = 'chrome') {
+function learning(config: {on: boolean; writing: {enabled: boolean}; personalCorrectionsEnabled?: boolean; wordSourceHighlightEnabled?: boolean}, browser = 'chrome') {
     const capabilities = resolveBrowserCapabilities({browser, manifestVersion: 3});
     registry = createContentFeatureRegistry(createLearningContentFeatures(ctx, config as Config, capabilities), {capabilities});
     return registry;
@@ -201,6 +210,7 @@ describe('48K 当前写作学习装配公开消费者', () => {
         const active = activation();
         expect((await runtime.mountEnabled(active)).map(row => ({id: row.id, status: row.status}))).toEqual([
             {id: 'vocabulary-reencounter', status: 'skipped'},
+            {id: 'word-source-highlight', status: 'skipped'},
             {id: 'material-resume', status: browser !== 'userscript' && on ? 'mounted' : 'skipped'},
             {id: 'personal-corrections', status: 'skipped'}, {id: 'writing-assistant', status},
             {id: 'share-card', status: on ? 'mounted' : 'skipped'},
@@ -215,6 +225,7 @@ describe('48K 当前写作学习装配公开消费者', () => {
         config.writing.enabled = true;
         expect((await runtime.reconcileEnabled()).map(row => ({id: row.id, status: row.status}))).toEqual([
             {id: 'vocabulary-reencounter', status: 'skipped'},
+            {id: 'word-source-highlight', status: 'skipped'},
             {id: 'material-resume', status: 'mounted'},
             {id: 'personal-corrections', status: 'skipped'}, {id: 'writing-assistant', status: 'mounted'},
             {id: 'share-card', status: 'mounted'},
@@ -229,6 +240,173 @@ describe('48K 当前写作学习装配公开消费者', () => {
         runtime.unmountAll(); registry = undefined;
         expect(ports.unmountWriting).toHaveBeenCalledTimes(2);
         expect(ports.unmountMaterial).toHaveBeenCalledTimes(2);
+    });
+    it('首段译文刚出现即恢复原文，迟到的动态导入不能重挂扫描器', async () => {
+        const runtime = learning({on: true, writing: {enabled: false}, wordSourceHighlightEnabled: true});
+        await runtime.mountEnabled(activation());
+        const id = startFullPageTranslationProgress();
+        updateFullPageTranslationProgress(id, {running: 0, queued: 0, offscreen: 0, completed: 1});
+        finishFullPageTranslationProgress(id);
+        await vi.dynamicImportSettled();
+        expect(ports.mountWordSource).not.toHaveBeenCalled();
+    });
+    it('页面在导入期间失效，模块就绪后仍不得挂载', async () => {
+        const page = {isInvalid: false};
+        const loading = mountLazyWordSourceHighlight(page as ContentScriptContext, new AbortController().signal);
+        page.isInvalid = true;
+        await loading;
+        expect(ports.mountWordSource).not.toHaveBeenCalled();
+    });
+    it('词源高亮经动态公开模块挂载与卸载，油猴直接返回', async () => {
+        vi.stubEnv('BROWSER', 'userscript');
+        await mountLazyWordSourceHighlight(ctx, new AbortController().signal);
+        expect(ports.mountWordSource).not.toHaveBeenCalled();
+        unmountLazyWordSourceHighlight();
+        expect(ports.unmountWordSource).not.toHaveBeenCalled();
+        vi.unstubAllEnvs();
+        await mountLazyWordSourceHighlight(ctx, new AbortController().signal);
+        expect(ports.mountWordSource).toHaveBeenCalledWith(ctx, expect.any(AbortSignal), {
+            readTranslationRoot: readVisibleTranslationRoot,
+            shouldSkipElement: expect.any(Function),
+        });
+        const [, , deps] = ports.mountWordSource.mock.calls[0] as [ContentScriptContext, AbortSignal, {shouldSkipElement: (element: Element) => boolean}];
+        const sample = {} as Element;
+        expect(deps.shouldSkipElement(sample)).toBe(false);
+        const aborted = new AbortController(); aborted.abort();
+        await mountLazyWordSourceHighlight(ctx, aborted.signal);
+        expect(ports.mountWordSource).toHaveBeenCalledOnce();
+        unmountLazyWordSourceHighlight();
+        expect(ports.unmountWordSource).toHaveBeenCalledOnce();
+    });
+    it('未翻译、等待和全部失败时不扫正文，首段成功后只挂一次，恢复后可再次翻译', async () => {
+        const runtime = learning({on: true, writing: {enabled: false}, wordSourceHighlightEnabled: true});
+        await runtime.mountEnabled(activation());
+        const id = startFullPageTranslationProgress();
+        const idle = {running: 0, queued: 0, offscreen: 0};
+        updateFullPageTranslationProgress(id, {...idle, running: 1});
+        updateFullPageTranslationProgress(id, {...idle, failed: 1});
+        expect(ports.mountWordSource).not.toHaveBeenCalled();
+        updateFullPageTranslationProgress(id, {...idle, completed: 1, running: 2});
+        await vi.dynamicImportSettled();
+        expect(ports.mountWordSource).toHaveBeenCalledOnce();
+        updateFullPageTranslationProgress(id, {...idle, completed: 2});
+        expect(ports.mountWordSource).toHaveBeenCalledOnce();
+        updateFullPageTranslationProgress(id, {...idle, completed: 0});
+        expect(ports.unmountWordSource).toHaveBeenCalledOnce();
+        updateFullPageTranslationProgress(id, {...idle, completed: 1});
+        finishFullPageTranslationProgress(id);
+        expect(ports.unmountWordSource).toHaveBeenCalledTimes(2);
+        const next = startFullPageTranslationProgress();
+        updateFullPageTranslationProgress(id, {...idle, completed: 3});
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(2);
+        updateFullPageTranslationProgress(next, {...idle, completed: 1});
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(3);
+    });
+    it('已翻译页面随总开关启停，页面中止后进度通知不再激活高亮', async () => {
+        const config = {on: true, writing: {enabled: false}, wordSourceHighlightEnabled: false};
+        const runtime = learning(config);
+        const controller = new AbortController();
+        const id = startFullPageTranslationProgress();
+        const translated = {running: 0, queued: 0, offscreen: 0, completed: 1};
+        updateFullPageTranslationProgress(id, translated);
+        await runtime.mountEnabled(activation(controller));
+        expect(ports.mountWordSource).not.toHaveBeenCalled();
+        config.wordSourceHighlightEnabled = true;
+        await runtime.reconcileEnabled();
+        await vi.dynamicImportSettled();
+        expect(ports.mountWordSource).toHaveBeenCalledOnce();
+        config.wordSourceHighlightEnabled = false;
+        await runtime.reconcileEnabled();
+        expect(ports.unmountWordSource).toHaveBeenCalledOnce();
+        config.wordSourceHighlightEnabled = true;
+        await runtime.reconcileEnabled();
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(2);
+        controller.abort();
+        expect(ports.unmountWordSource).toHaveBeenCalledTimes(2);
+        updateFullPageTranslationProgress(id, {...translated, completed: 0});
+        updateFullPageTranslationProgress(id, translated);
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(2);
+    });
+    it('未翻译时卸载后不再订阅进度，挂载错误也不打断全文翻译', async () => {
+        const config = {on: true, writing: {enabled: false}, wordSourceHighlightEnabled: true};
+        const runtime = learning(config);
+        await runtime.mountEnabled(activation());
+        config.on = false;
+        await runtime.reconcileEnabled();
+        const id = startFullPageTranslationProgress();
+        updateFullPageTranslationProgress(id, {running: 0, queued: 0, offscreen: 0, completed: 1});
+        await vi.dynamicImportSettled();
+        expect(ports.mountWordSource).not.toHaveBeenCalled();
+        const failed = new Error('mount failed');
+        const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        ports.mountWordSource.mockImplementationOnce(() => {throw failed;});
+        config.on = true;
+        await runtime.reconcileEnabled();
+        await settle();
+        expect(report).toHaveBeenCalledWith('[FluentRead] 生词高亮挂载失败', failed);
+        expect(getFullPageTranslationProgress()).toMatchObject({active: true, completed: 1});
+        await vi.runAllTimersAsync();
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(2);
+        updateFullPageTranslationProgress(id, {running: 0, queued: 0, offscreen: 0, completed: 2});
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(2);
+    });
+    it('连续失败只有限重试，恢复原文再翻译可以重新挂载', async () => {
+        const runtime = learning({on: true, writing: {enabled: false}, wordSourceHighlightEnabled: true});
+        await runtime.mountEnabled(activation());
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const fail = () => {throw new Error('mount unavailable');};
+        for (let attempt = 0; attempt < 3; attempt++) ports.mountWordSource.mockImplementationOnce(fail);
+        const id = startFullPageTranslationProgress();
+        const translated = {running: 0, queued: 0, offscreen: 0, completed: 1};
+        updateFullPageTranslationProgress(id, translated);
+        await vi.dynamicImportSettled();
+        await vi.runAllTimersAsync();
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(3);
+        finishFullPageTranslationProgress(id);
+        updateFullPageTranslationProgress(startFullPageTranslationProgress(), translated);
+        await vi.dynamicImportSettled();
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(4);
+    });
+    it.each(['restore', 'abort', 'supersede', 'invalid'])('挂载失败后的旧重试不能越过 %s', async action => {
+        const runtime = learning({on: true, writing: {enabled: false}, wordSourceHighlightEnabled: true});
+        const controller = new AbortController();
+        const page = {isInvalid: false};
+        await runtime.mountEnabled({...activation(controller), ctx: page as ContentScriptContext});
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        ports.mountWordSource.mockImplementationOnce(() => {throw new Error('mount unavailable');});
+        const id = startFullPageTranslationProgress();
+        const translated = {running: 0, queued: 0, offscreen: 0, completed: 1};
+        updateFullPageTranslationProgress(id, translated);
+        if (action === 'supersede') {
+            finishFullPageTranslationProgress(id);
+            updateFullPageTranslationProgress(startFullPageTranslationProgress(), translated);
+        }
+        await vi.dynamicImportSettled();
+        if (action === 'restore') finishFullPageTranslationProgress(id);
+        if (action === 'abort') controller.abort();
+        if (action === 'invalid') page.isInvalid = true;
+        await vi.runAllTimersAsync();
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(action === 'supersede' ? 2 : 1);
+    });
+    it('已翻译页面开关打开才挂载动态模块，隐身窗口下静止', async () => {
+        const config = {on: true, writing: {enabled: false}, wordSourceHighlightEnabled: true};
+        const id = startFullPageTranslationProgress();
+        updateFullPageTranslationProgress(id, {running: 0, queued: 0, offscreen: 0, completed: 1});
+        const runtime = learning(config);
+        const rows = await runtime.mountEnabled(activation());
+        await vi.dynamicImportSettled();
+        expect(rows.find(row => row.id === 'word-source-highlight')).toEqual({id: 'word-source-highlight', status: 'mounted'});
+        expect(ports.mountWordSource).toHaveBeenCalledTimes(1);
+        runtime.unmountAll(); registry = undefined;
+        expect(ports.unmountWordSource).toHaveBeenCalledTimes(1);
+        ports.mountWordSource.mockClear();
+        ports.extension.inIncognitoContext = true;
+        const stealth = learning(config);
+        const stealthRows = await stealth.mountEnabled(activation());
+        expect(stealthRows.find(row => row.id === 'word-source-highlight')).toEqual({id: 'word-source-highlight', status: 'skipped'});
+        expect(ports.mountWordSource).not.toHaveBeenCalled();
+        ports.extension.inIncognitoContext = false;
+        stealth.unmountAll(); registry = undefined;
     });
     it('个人校订显式开启才挂载，开关变化独立清理，不卸载或重复挂载写作', async () => {
         const config = {on: true, writing: {enabled: true}, personalCorrectionsEnabled: false};
@@ -247,6 +425,51 @@ describe('48K 当前写作学习装配公开消费者', () => {
         expect(ports.mountCorrections).toHaveBeenCalledTimes(2); expect(ports.mountWriting).toHaveBeenCalledOnce();
         config.on = false; await runtime.reconcileEnabled();
         expect(ports.unmountCorrections).toHaveBeenCalledTimes(2); expect(ports.unmountWriting).toHaveBeenCalledOnce();
+    });
+});
+
+describe('property: 词源高亮只在译文成功落地后挂载', () => {
+    it('任意进度序列都只从 completed=0 跨到 >0 时挂载，回到 0 或结束会话时卸载，重复进度不重复挂载', async () => {
+        await forAll('译文进度门控', {
+            seed: 0xA5C0,
+            runs: 10,
+            make: random => Array.from({length: random.int(4, 12)}, () => ({
+                completed: random.int(0, 3),
+                running: random.int(0, 2),
+                failed: random.int(0, 1),
+            })),
+            format: value => JSON.stringify(value),
+        }, async steps => {
+            ports.mountWordSource.mockClear();
+            ports.unmountWordSource.mockClear();
+            const runtime = learning({on: true, writing: {enabled: false}, wordSourceHighlightEnabled: true});
+            await runtime.mountEnabled(activation());
+            const id = startFullPageTranslationProgress();
+            let mounted = false;
+            let mounts = 0;
+            for (const step of steps) {
+                updateFullPageTranslationProgress(id, {
+                    running: step.running, queued: 0, offscreen: 0, completed: step.completed, failed: step.failed,
+                });
+                await vi.dynamicImportSettled();
+                const shouldMount = step.completed > 0;
+                if (shouldMount && !mounted) {
+                    mounted = true;
+                    mounts += 1;
+                    expect(ports.mountWordSource).toHaveBeenCalledTimes(mounts);
+                }
+                if (!shouldMount && mounted) {
+                    mounted = false;
+                    expect(ports.unmountWordSource).toHaveBeenCalledTimes(mounts);
+                }
+            }
+            finishFullPageTranslationProgress(id);
+            await settle();
+            if (mounted) expect(ports.unmountWordSource).toHaveBeenCalledTimes(mounts);
+            registry?.unmountAll();
+            registry = undefined;
+            await settle();
+        });
     });
 });
 

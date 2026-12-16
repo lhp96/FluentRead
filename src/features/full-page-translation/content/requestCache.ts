@@ -174,6 +174,8 @@ export function createSnapshotTranslateOptions(
         excludedLanguages: snapshot.excludedLanguages,
         enableAIContext: snapshot.enableAIContext,
         enableNativeBatch: snapshot.enableNativeBatch !== false,
+        // 用户显式重试的强制请求：前层已跳过语言过滤，客户端也不能再次按语言跳过。
+        ...(snapshot.forceLanguageTranslation ? {skipLanguageDetection: true} : {}),
         // 显式调用偏好优先，否则沿用冻结值；前端短期复用与后台持久缓存独立。
         useCache: options.useCache ?? snapshot.useCache,
     };

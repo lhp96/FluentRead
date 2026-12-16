@@ -352,6 +352,7 @@ function hashForSection(section: string): string {
 }
 
 const initialDestination = props.initialSection || sectionFromHash(window.location.hash)
+const requestedLearningTab = ref('')
 const activeSection = ref(resolveRequestedSection(initialDestination))
 const expandedGroups = ref(new Set<number>(navigationGroups.map((_, index) => index)))
 function isGroupOpen(index: number): boolean {
@@ -475,7 +476,7 @@ function reloadLearningPage(tab: string): void {
 // getter 在旧 KeepAlive VNode 中仍读取当前导航，异步面板迟到挂载时不会使用过期的布尔快照。
 function isLearningVisible(): boolean {return activeSection.value === 'settings-vocabulary'}
 const contentComponentProps = computed(() => activeSection.value === 'settings-vocabulary'
-  ? {onNavigate: selectSection, onReload: reloadLearningPage, isVisible: isLearningVisible, initialTab: new URLSearchParams(window.location.search).get('learningTab') || 'saved'}
+  ? {onNavigate: selectSection, onReload: reloadLearningPage, isVisible: isLearningVisible, initialTab: new URLSearchParams(window.location.search).get('learningTab') || 'saved', requestedTab: requestedLearningTab.value}
   : {
       activeSection: activeSection.value,
       activePanel: activePanels.value.length ? activePanel.value : undefined,
@@ -544,7 +545,7 @@ void configReady
     applyInterfaceFont('system', props.appearanceRoot)
   })
 
-type SearchResult = {id: string; sectionId: string; targetId?: string; panelId?: string; label: string; searchDescription: string}
+type SearchResult = {id: string; sectionId: string; targetId?: string; panelId?: string; learningTab?: string; label: string; searchDescription: string}
 const filteredResults = computed<SearchResult[]>(() => {
   const searchQuery = query.value
   if (!searchQuery) return []
@@ -580,6 +581,7 @@ const filteredResults = computed<SearchResult[]>(() => {
       sectionId: target.sectionId,
       targetId: target.targetId,
       panelId: target.panelId,
+      learningTab: target.learningTab,
       label: target.label,
       searchDescription: target.description,
     })),
@@ -611,6 +613,7 @@ const filteredResults = computed<SearchResult[]>(() => {
 
 function selectSection(requestedId: string, panelOrTargetId?: string) {
   if (disposed) return
+  requestedLearningTab.value = ''
   const id = resolveRequestedSection(requestedId)
   if (requestedId === 'settings-model-usage') panelOrTargetId = 'usage'
   if (requestedId === 'settings-area-translation') panelOrTargetId = 'area'
@@ -705,6 +708,8 @@ async function revealSettingsTarget(result: SearchResult) {
 async function selectResult(result: SearchResult) {
   const revealLanguage = result.id === 'settings-general' && isUiLanguageSearch(query.value)
   selectSection(result.sectionId, result.targetId || result.panelId)
+  // 分区导航会清空该目标；这里再写入，保证同一帧内挂载的学习中心直接落在目标栏目。
+  requestedLearningTab.value = result.learningTab ?? ''
   const generation = searchRevealGeneration
   if (revealLanguage) {
     await nextTick()

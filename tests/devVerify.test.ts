@@ -10,7 +10,7 @@ import {buildSteps, failureExcerpt, parseArguments} from '../scripts/testing/dev
 describe('dev-verify CLI helpers', () => {
     it('parses CLI flags with sensible defaults and rejects invalid options', () => {
         expect(parseArguments([])).toEqual({
-            base: 'origin/main',
+            base: 'HEAD',
             files: null,
             compile: false,
             allArchitecture: false,
@@ -56,10 +56,11 @@ describe('dev-verify CLI helpers', () => {
         expect(defaultSteps.map(step => step.id)).toEqual(['audit', 'declarations', 'affected']);
         expect(defaultSteps[2].args).toEqual([
             'scripts/testing/run-affected-tests.mjs',
-            '--base', 'origin/main',
+            '--base', 'HEAD',
             '--report', '/tmp/dev-verify/affected-plan.json',
             '--summary',
             '--reporter', 'dot',
+            '--no-architecture',
         ]);
 
         const fullSteps = buildSteps(
@@ -70,6 +71,7 @@ describe('dev-verify CLI helpers', () => {
         expect(fullSteps[2].args).toContain('--files');
         expect(fullSteps[2].args).toContain('src/core/x.ts');
         expect(fullSteps[2].args).toContain('--all-architecture');
+        expect(fullSteps[2].args).not.toContain('--no-architecture');
         expect(fullSteps[2].args).not.toContain('--base');
         expect(fullSteps[3]).toMatchObject({id: 'compile', command: 'pnpm', args: ['compile']});
     });

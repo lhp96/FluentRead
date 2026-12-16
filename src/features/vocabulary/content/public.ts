@@ -5,7 +5,7 @@
  * 模块边界：独立于纯数据出口，不让后台导入 Vue 和 Shadow DOM；匹配与绘制由 feature 内部拥有，扩展文档页仅通过本入口复用。
  */
 export {mountVocabularyReencounter, unmountVocabularyReencounter} from './reencounter';
-export {installReencounterScanner, type ReencounterScanner} from './scanner';
+export {installReencounterScanner, installExpressionScanner, type ExpressionScanner, type ExpressionScannerOptions, type ReencounterScanner} from './scanner';
 export type {ReencounterOccurrence} from './readingText';
 export type {ReencounterInlineReviewRating, ReencounterState} from './reencounterState';
 export const loadReencounterPanel = () => import('../ui/ReencounterPanel.vue').then(module => module.default);

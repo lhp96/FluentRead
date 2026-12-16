@@ -34,6 +34,16 @@ describe('affected behavior test planning', () => {
             coverageFiles: ['src/core/a.ts'], reason: 'changed-dependency-graph', extensionChanged: true});
         expect(select(['src/unrelated.ts']).testFiles).toEqual(['tests/architecture/boundary.test.ts']);
     });
+    it('can skip the always-run architecture gates for the focused worktree workflow', () => {
+        const plan = selectAffected({files: files(), changed: ['src/core/a.ts'], matrix, coveragePaths: ['src/core/a.ts'], noArchitecture: true});
+        expect(plan.testFiles).toEqual(['tests/a.test.ts', 'tests/b.test.ts']);
+        expect(plan.alwaysRunArchitecture).toEqual([]);
+        expect(plan.affectedScopedTests).toEqual(['tests/a.test.ts', 'tests/b.test.ts']);
+        const allPlan = selectAffected({files: files(), changed: ['src/core/a.ts'], matrix,
+            coveragePaths: ['src/core/a.ts'], noArchitecture: true, allArchitecture: true});
+        expect(allPlan.alwaysRunArchitecture).toEqual(['tests/architecture/boundary.test.ts']);
+        expect(allPlan.testFiles).toContain('tests/architecture/boundary.test.ts');
+    });
     it('tracks actual SFC reads and embedded source imports used by the existing component harnesses', () => {
         const input = {...files(), 'src/ui/Card.vue': '<script setup>import {a} from "../core/a";</script>',
             'tests/b.test.ts': "const filename = 'src/ui/Card.vue'; readFileSync(filename);"};

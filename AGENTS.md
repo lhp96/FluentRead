@@ -3,4 +3,4 @@
 - **定位与范围**：FluentRead 为浏览器双语翻译扩展；控制改动范围，不重写无关代码，不擅自升级依赖或修改版本号。
 - **架构与复用**：复用现有配置、消息、翻译 broker、provider registry 和 Shadow UI 挂载机制，不另建并行状态或通信体系；内容脚本 DOM/样式/事件使用 `fr-` / `fluent-` 前缀并在卸载时清理监听、计时器、观察器与未完成请求。
 - **根因与闭环**：修问题先找根因，覆盖首次翻译、恢复原文、重复触发、动态 DOM、页面卸载与失败重试，兼顾 Chrome/Edge/Firefox 行为差异。
-- **验证门禁**：优先使用 `pnpm test:for -- <paths>`、`pnpm verify:dev -- --compile`、`pnpm sync:registries -- --check`；`src/` 可执行模块须达到四维 100% 覆盖率，发现 FluentRead 自身运行时错误或告警必须修复，禁止吞异常或放宽断言。
+- **验证门禁（个人项目，只测受影响）**：日常直接跑 `pnpm test`（只跑当前未提交改动触达的测试和这些改动的严格覆盖）；只改某个模块用 `pnpm test:module -- <模块名>`（如 `full-page-translation`、`core/language`，加 `--coverage` 同时验严格覆盖），精确路径用 `pnpm test:for -- <paths>`。`pnpm verify:dev -- --compile` 默认也只对比 `HEAD` 并跳过全仓架构门禁，适合提交前统一检查；`--all-architecture` 才跑全部架构测试。`pnpm test:all`、`pnpm test:regression:all`、`pnpm test:coverage` 只在用户明确要求、发版或跨模块大改时运行，不要默认跑全量。`src/` 可执行模块须达到四维 100% 覆盖率；发现 FluentRead 自身运行时错误或告警必须修复，禁止吞异常或放宽断言。改动测试矩阵或严格覆盖清单后跑 `pnpm sync:registries -- --check`，需要时再跑 `pnpm compile`。

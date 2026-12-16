@@ -5,11 +5,12 @@
  * 文件职责：按源码文件或业务目录即时反查并运行精确受影响的测试，免去在千余个扁平测试文件中人工猜测。
  * 主要内容：
  * - 复用 dependency-graph.mjs 的同源 AST 依赖图（按符号 barrel 解析、纯类型过滤、注册表隔离）；
- * - 接受一个或多个源码文件、测试文件或目录路径（例如 src/features/video-subtitle/），支持 --dry-run、--coverage、--include-arch 与 --reporter；
+ * - 接受一个或多个源码文件、测试文件或目录路径（例如 src/features/video-subtitle/）；--module 允许用唯一模块名（full-page-translation、core/language）；--coverage 也可用于目录目标；
+ * - 支持 --dry-run、--coverage、--include-arch、--reporter、-t 与 --json；
  * - 零匹配或无效路径立即报错，不静默退化为全量测试；默认使用 --reporter=dot 降低终端与上下文 token 消耗；
  * - 开启 --coverage 时自动为命中的严格覆盖源码生成有界 V8 100% 配置，失败时附带精确缺口行号。
  * 模块边界：用于日常定向开发与局部回归，不替代完整架构检查、类型检查或浏览器验收。
- * 用法：node scripts/testing/test-for.mjs <file-or-dir...> [--dry-run] [--coverage] [--include-arch] [--reporter <name>] [-t <pattern>]
+ * 用法：node scripts/testing/test-for.mjs <file-or-dir...> [--module] [--dry-run] [--coverage] [--include-arch] [--reporter <name>] [-t <pattern>]
  */
 
 import {spawn} from 'node:child_process';
@@ -29,7 +30,7 @@ const PROJECT_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const COVERAGE_CONFIG = 'tests/config/vitest.coverage.config.ts';
 
 export function parseArguments(argv) {
-    const options = {targets: [], dryRun: false, coverage: false, includeArch: false, noCache: false, reporter: 'dot', testNamePattern: null, json: false, help: false};
+    const options = {targets: [], dryRun: false, coverage: false, includeArch: false, moduleMode: false, noCache: false, reporter: 'dot', testNamePattern: null, json: false, help: false};
     for (let index = 0; index < argv.length; index++) {
         const arg = argv[index];
         if (arg === '--') continue;
@@ -37,6 +38,7 @@ export function parseArguments(argv) {
         if (arg === '--dry-run') {options.dryRun = true; continue;}
         if (arg === '--coverage') {options.coverage = true; continue;}
         if (arg === '--include-arch') {options.includeArch = true; continue;}
+        if (arg === '--module') {options.moduleMode = true; continue;}
         if (arg === '--no-cache') {options.noCache = true; continue;}
         if (arg === '--json') {options.json = true; continue;}
         if (arg === '--reporter' || arg === '-t' || arg === '--testNamePattern') {
@@ -62,6 +64,29 @@ function normalizeTarget(root, raw) {
     return relative;
 }
 
+function knownDirectories(known) {
+    const directories = new Set();
+    for (const file of known) {
+        let directory = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '';
+        while (directory) {
+            directories.add(directory);
+            directory = directory.includes('/') ? directory.slice(0, directory.lastIndexOf('/')) : '';
+        }
+    }
+    return directories;
+}
+
+/** 用唯一目录名或部分路径解析模块；歧义时报出候选，避免误跑整个仓库。 */
+export function resolveModuleTarget(root, raw, known) {
+    const normalized = normalizeTarget(root, raw);
+    const directories = knownDirectories(known);
+    if (directories.has(normalized) || known.has(normalized)) return normalized;
+    const matches = [...directories].filter(directory => directory.endsWith(`/${normalized}`)).sort();
+    if (matches.length === 1) return matches[0];
+    if (!matches.length) throw new Error(`未找到模块：${raw}（可写完整路径，如 features/<名> 或 core/<名>）`);
+    throw new Error(`模块名 ${raw} 有多个匹配：${matches.slice(0, 8).join(', ')}${matches.length > 8 ? ' …' : ''}（请写更完整的路径）`);
+}
+
 export function planTestsForPaths(root, rawTargets, options = {}) {
     const {reverse, known, existingFiles} = analyzeProjectDependencyGraph(root, {noCache: Boolean(options.noCache)});
     const matrix = JSON.parse(readFileSync(path.join(root, 'tests/test-matrix.json'), 'utf8'));
@@ -69,7 +94,10 @@ export function planTestsForPaths(root, rawTargets, options = {}) {
     const repoArchGates = (matrix.groups.architecture ?? []).filter(file => REPO_WIDE_ARCHITECTURE_GATE.test(file) && existingFiles.has(file));
 
     const matchedTargets = new Set();
-    for (const raw of rawTargets) {
+    const targetInputs = options.moduleMode
+        ? rawTargets.map(raw => resolveModuleTarget(root, raw, known))
+        : rawTargets;
+    for (const raw of targetInputs) {
         const normalized = normalizeTarget(root, raw);
         if (known.has(normalized)) {
             matchedTargets.add(normalized);
@@ -98,7 +126,9 @@ export function planTestsForPaths(root, rawTargets, options = {}) {
     }
 
     const strictSet = new Set(strictCoveragePaths(readFileSync(path.join(root, COVERAGE_CONFIG), 'utf8')));
-    const coverageFiles = options.coverage ? targets.filter(file => strictSet.has(file)) : [];
+    const coverageFiles = options.coverage
+        ? [...strictSet].filter(file => targets.some(target => file === target || file.startsWith(`${target}/`))).sort()
+        : [];
     return {targets, testFiles, coverageFiles};
 }
 
@@ -114,7 +144,7 @@ function runCommand(root, args) {
 export async function main(argv = process.argv.slice(2)) {
     const options = parseArguments(argv);
     if (options.help) {
-        console.log('用法: pnpm test:for -- <file-or-dir...> [--dry-run] [--coverage] [--include-arch] [--reporter <name>] [-t <pattern>] [--json]');
+        console.log('用法: pnpm test:for -- <file-or-dir...> [--module] [--dry-run] [--coverage] [--include-arch] [--reporter <name>] [-t <pattern>] [--json]');
         return;
     }
     const plan = planTestsForPaths(PROJECT_ROOT, options.targets, options);

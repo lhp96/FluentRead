@@ -24,6 +24,7 @@ import {mimoRetirementLegacyText} from './mimoRetirement';
 import {pdfReadingMessages} from './pdfReading';
 import {informationHighlightMessages} from './informationHighlight';
 import reencounterText from './reencounter/fr-FR.json';
+import wordSourceText from './wordSource/fr-FR.json';
 import settingsCopyText from './settings-copy/fr-FR.json';
 import brandTaglines from './brand-taglines.json';
 import googleDriveText from './google-drive/fr-FR.json';
@@ -94,6 +95,7 @@ export const frFRMessages: Record<keyof typeof enUSMessages, string> = {
     ...pdfReadingMessages['fr-FR'],
     ...informationHighlightMessages['fr-FR'],
     ...reencounterText,
+    ...wordSourceText,
     ...settingsCopyText.messages,
     "settings.headers.title": "Supprimer les en-têtes de provenance",
     "settings.headers.help": "S’applique uniquement aux requêtes d’arrière-plan sur l’hôte exact (hors sous-domaines)",
@@ -2296,6 +2298,11 @@ const frFRLegacyTextBase: Readonly<Record<string, string>> = {
 };
 
 export const frFRLegacyText: Readonly<Record<string, string>> = {
+    '生词高亮（词源同步）': 'Surlignage du vocabulaire (synchro de source)',
+    '词源四状态颜色标注': 'Quatre états de source en couleurs',
+    '把自建词源里的词按记忆状态标在网页英文与扩展译文上': 'Marque les mots de votre source selon leur état mémoriel sur l\'anglais des pages et les traductions de l\'extension',
+    '以自建词源服务为唯一词源：后台定时同步，四状态四色高亮，请求日志可查看': 'Votre service de mots est l\'unique source : synchro programmée, surlignage quatre états, journal consultable',
+    '生词高亮、词源同步、词源、生词、高亮、四状态、颜色、测试连接、立即刷新、请求日志、同步缓存、单词标注、划词高亮': 'surlignage du vocabulaire, synchro de source, source, nouveaux mots, surlignage, quatre états, couleurs, test de connexion, actualiser, journal des requêtes, cache de synchro, marquage',
     ...sectionTranslationRulesLegacyText['fr-FR'],
     ...googleDriveText.legacy,
     ...compositeTranslationLegacyText['fr-FR'],

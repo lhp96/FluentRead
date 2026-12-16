@@ -46,6 +46,8 @@ export type SettingsSearchTarget = {
   labelKey?: SettingsUxPolishMessageKey
   description: string
   searchTerms: string
+  /** 目标位于学习中心内部标签页时的栏目 id：选中后先切到该栏目再定位。 */
+  learningTab?: string
 }
 
 /** 表单内的直达入口与真实控件共用 targetId，避免搜索只停在长分区顶部。 */
@@ -55,6 +57,11 @@ export const settingsSearchTargets: readonly SettingsSearchTarget[] = [
     id: 'plugin-master', sectionId: 'settings-general', targetId: 'plugin-master-setting',
     label: '', labelKey: 'settingsUx.searchTarget.pluginMaster', description: '通用设置',
     searchTerms: '插件状态、总开关、全局开关、启用插件、停用扩展、kaiguan、zongkaiguan、enable、disable、master switch',
+  },
+  {
+    id: 'settings-word-source', sectionId: 'settings-vocabulary', targetId: '', learningTab: 'wordSource',
+    label: '生词高亮（词源同步）', description: '词源四状态颜色标注',
+    searchTerms: '生词高亮、词源同步、词源、生词、高亮、四状态、颜色、测试连接、立即刷新、请求日志、同步缓存、单词标注、划词高亮',
   },
   {
     id: 'default-service', sectionId: 'settings-general', targetId: 'default-service-setting',

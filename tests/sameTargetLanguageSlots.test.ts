@@ -86,6 +86,8 @@ const shortGermanLink = 'Mehr';
 const origins = [german, english, japanese, shortGermanLink, chinese, '84522b3', ''];
 const unknownEnglish = 'Astronomical instruments capture electromagnetic radiation across distant interstellar regions enabling detailed spectroscopic measurements alongside sophisticated computational simulations.';
 const otherUnknownEnglish = 'Photographic collections document extraordinary architectural landscapes throughout remarkable Mediterranean villages alongside magnificent historical monuments.';
+const unknownLuxembourgish = 'Ech hunn gëschter den neien Update probéiert an et funktionéiert vill besser wéi déi al Versioun.';
+const unknownIndonesian = 'Kami telah memperbarui kebijakan privasi kami untuk menjelaskan pengaturan mana yang disimpan di perangkat Anda karena banyak pengguna bertanya.';
 const deferredBoolean = () => {
     let resolve!: (value: boolean) => void;
     const promise = new Promise<boolean>(done => {resolve = done;});
@@ -367,28 +369,29 @@ describe('原始槽的补充证据与快照', () => {
             expect(runtime.preflight).not.toHaveBeenCalled();
         }
     });
-    it('显式排除快照透传 client，全跳过无需构造结构包', async () => {
-        Object.assign(runtime.config, {service: 'openai', to: 'de', excludedLanguages: ['en']});
+    it('显式排除快照透传 client，unknown 无汉字直接跳过且不调用 preflight', async () => {
+        Object.assign(runtime.config, {service: 'openai', to: 'nl', excludedLanguages: ['en']});
         const snapshot = captureFullPageTranslationConfig();
         const options = createSnapshotTranslateOptions(snapshot);
         runtime.config.excludedLanguages[0] = 'fr';
         expect(options.excludedLanguages).toEqual(['en']);
         expect(Object.isFrozen(options.excludedLanguages)).toBe(true);
         runtime.preflight.mockResolvedValue(true);
-        await expect(translateTextSlots([unknownEnglish], snapshot)).resolves.toEqual([unknownEnglish]);
-        expect(runtime.preflight).toHaveBeenCalledWith(unknownEnglish, 'de', ['en'], undefined);
+        await expect(translateTextSlots([unknownLuxembourgish], snapshot)).resolves.toEqual([unknownLuxembourgish]);
+        expect(runtime.preflight).not.toHaveBeenCalled();
         expect(runtime.requests).toEqual([]);
         runtime.preflight.mockResolvedValue(false);
-        await translateTextSlots([unknownEnglish], snapshot);
+        await translateTextSlots([german], snapshot);
         expect(runtime.requests[0]?.options.excludedLanguages).toEqual(['en']);
     });
 
     it('AI 组包前只检测原始槽，异序证据按原索引回填，等待时的输入与配置变化不污染请求', async () => {
-        Object.assign(runtime.config, {service: 'openai', from: 'ja', to: 'en', excludedLanguages: ['fr']});
+        Object.assign(runtime.config, {service: 'openai', from: 'ja', to: 'id', excludedLanguages: ['fr']});
         const first = deferredBoolean(); const second = deferredBoolean();
-        runtime.preflight.mockImplementation(text => text === unknownEnglish ? first.promise
-            : text === otherUnknownEnglish ? second.promise : Promise.resolve(false));
-        const inputs = [unknownEnglish, german, otherUnknownEnglish];
+        runtime.preflight.mockImplementation(text => text === unknownIndonesian ? first.promise
+            : text === unknownIndonesian + ' ' + unknownIndonesian ? second.promise : Promise.resolve(false));
+        const otherUnknownIndonesian = unknownIndonesian + ' ' + unknownIndonesian;
+        const inputs = [unknownIndonesian, german, otherUnknownIndonesian];
         const snapshot = captureFullPageTranslationConfig();
         const request = translateTextSlots(inputs, snapshot);
         inputs[0] = 'mutated';
@@ -397,12 +400,23 @@ describe('原始槽的补充证据与快照', () => {
         await Promise.resolve();
         expect(runtime.requests).toEqual([]);
         first.resolve(true);
-        await expect(request).resolves.toEqual([unknownEnglish, `T:${german}`, `T:${otherUnknownEnglish}`]);
-        expect(runtime.preflight.mock.calls.map(call => call[0])).toEqual([unknownEnglish, otherUnknownEnglish]);
-        expect(submitted()).toEqual([german, otherUnknownEnglish]);
+        await expect(request).resolves.toEqual([unknownIndonesian, `T:${german}`, `T:${otherUnknownIndonesian}`]);
+        expect(runtime.preflight.mock.calls.map(call => call[0])).toEqual([unknownIndonesian, otherUnknownIndonesian]);
+        expect(submitted()).toEqual([german, otherUnknownIndonesian]);
         expect(runtime.requests).toHaveLength(1);
         expect(runtime.requests[0]?.options).toMatchObject({skipLanguageDetection: true,
-            validateTranslationSlots: true, sourceLanguage: 'ja', targetLanguage: 'en', excludedLanguages: ['fr']});
+            validateTranslationSlots: true, sourceLanguage: 'ja', targetLanguage: 'id', excludedLanguages: ['fr']});
+    });
+
+    it('强制翻译快照绕过 unknown 英语跳过，并关闭客户端语言预检', async () => {
+        Object.assign(runtime.config, {service: 'openai', from: 'auto', to: 'en', excludedLanguages: []});
+        const snapshot = captureFullPageTranslationConfig();
+        await expect(translateTextSlots([unknownEnglish], snapshot)).resolves.toEqual([unknownEnglish]);
+        expect(runtime.requests).toEqual([]);
+        const forced = {...snapshot, forceLanguageTranslation: true};
+        expect(createSnapshotTranslateOptions(forced)).toMatchObject({skipLanguageDetection: true});
+        await expect(translateTextSlots([unknownEnglish], forced)).resolves.toEqual([`T:${unknownEnglish}`]);
+        expect(runtime.requests[0]?.options).toMatchObject({skipLanguageDetection: true, targetLanguage: 'en'});
     });
 
     it.each([true, false])('等待原槽证据期间取消，迟到 skip=%s 不请求也不登记会话缓存', async skip => {
@@ -546,7 +560,7 @@ describe('X 实际中文界面标签的全文请求边界', () => {
         expect(result).toEqual([`T:${labels[0]}`, english, ...labels.slice(1).map(label => `T:${label}`)]);
     });
 
-    it.each(services)('%s：简繁转换继续请求，混合正文、日韩文与短纯 Han 不误跳过', async service => {
+    it.each(services)('%s：简繁转换继续请求，混合正文与日韩文不误跳过，英语目标下短中文 unknown 静默跳过', async service => {
         Object.assign(runtime.config, {service, from: 'auto', to: 'zh-Hant'});
         // 七个完整标签含简体字形；同形片段「注册」不单独证明任意纯 Han 属于中文。
         const traditional = '這個網頁可以翻譯繁體中文。';
@@ -577,8 +591,8 @@ describe('X 实际中文界面标签的全文请求边界', () => {
 
         runtime.requests = [];
         Object.assign(runtime.config, {to: 'en', excludedLanguages: ['zh-Hant']});
-        await expect(translateTextSlots(['趨勢'], captureFullPageTranslationConfig())).resolves.toEqual(['T:趨勢']);
-        expect(submitted()).toEqual(['趨勢']);
+        await expect(translateTextSlots(['趨勢'], captureFullPageTranslationConfig())).resolves.toEqual(['趨勢']);
+        expect(submitted()).toEqual([]);
     });
 
     it.each(services)('%s：中文目标下夹英文术语的混合段落不送翻，夹英文句子的段落仍送翻', async service => {

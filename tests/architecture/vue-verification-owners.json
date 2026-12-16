@@ -55,7 +55,9 @@
     },
     "src/features/document-translation/ui/PdfAnnotations.vue": {
       "kind": "behavior",
-      "tests": ["tests/pdfAnnotationsComponent.test.ts"],
+      "tests": [
+        "tests/pdfAnnotationsComponent.test.ts"
+      ],
       "scenario": "实际选区、批注、译文备注、导出失败与切换卸载后的资源清理"
     },
     "src/features/document-translation/ui/PdfReader.vue": {

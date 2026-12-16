@@ -1,6 +1,6 @@
 /**
  * @file src/features/full-page-translation/ui/translationIndicators.ts
- * 文件职责：创建全文翻译过程中插入原页面的加载指示器和失败重试提示，并将错误详情转换为页面通知或可操作的重试控件。
+ * 文件职责：创建全文翻译过程中插入原页面的加载指示器、失败重试提示和“unknown 英语跳过”的单键重试提示，并将错误详情转换为页面通知或可操作的重试控件。
  * 主要内容：提供加载与失败控件，隔离宿主导航并保留键盘操作；冷却时点按重试显示剩余时间，不给每段译文创建计时器。受信 man7 段的反馈独占一行，受控重试由队列接管后清理旧反馈。
  * 模块边界：本文件不发起翻译、不判断候选，也不持有 session；重试回调由 runtime 注入，节点生命周期由 state 管理，全局页面通知通过 page-notice 公共接口显示。
  */
@@ -49,6 +49,8 @@ const INTERACTIVE_HOST_SELECTOR = [
   '[role="tab"]',
   '[role="treeitem"]',
 ].join(',');
+/** 语言跳过重试：只有这一个按钮，没有失败提示右侧的“错误原因”按钮。 */
+export const LANGUAGE_SKIP_RETRY_SELECTOR = '[data-fr-language-skip-retry]';
 
 /** 手册相邻说明段共用 PRE 的行内流；反馈独占一行，避免短暂挤动下一段首字。 */
 function containManpageFeedback(node: HTMLElement, feedback: HTMLElement): HTMLElement {
@@ -108,6 +110,56 @@ export function insertFailedTip(
   wrapper.append(retryBtn, errorTip);
   node.appendChild(feedback);
   return feedback;
+}
+
+/**
+ * 为按“unknown 英语”规则跳过的段落插入单键重试入口。调用方负责把重试限制在当前来源；
+ * 这里不把节点标记为失败，也不创建“错误原因”按钮。
+ */
+export function insertLanguageSkipRetryTip(node: HTMLElement, onRetry: () => boolean | void): HTMLElement {
+  clearLanguageSkipRetryTip(node);
+  const wrapper = document.createElement('span');
+  wrapper.classList.add('fluent-read-retry-wrapper');
+  wrapper.setAttribute('data-fr-translation-owned', 'true');
+  wrapper.setAttribute('data-fr-language-skip-retry', 'true');
+  wrapper.addEventListener('click', blockHostLinkActivation);
+  wrapper.addEventListener('auxclick', blockHostLinkActivation);
+  const language = normalizeUiLanguage(config.uiLanguage);
+  const label = translate('content.retry', language);
+  const keyboardAccessible = node.closest(INTERACTIVE_HOST_SELECTOR) === null;
+  const retryBtn = createActionElement(
+    label,
+    'fluent-read-retry',
+    iconPaths.retry,
+    handleLanguageSkipRetryClick(wrapper, onRetry),
+    keyboardAccessible,
+  );
+  wrapper.appendChild(retryBtn);
+  const feedback = containManpageFeedback(node, wrapper);
+  if (feedback !== wrapper) feedback.setAttribute('data-fr-language-skip-retry', 'true');
+  node.appendChild(feedback);
+  return feedback;
+}
+
+export function clearLanguageSkipRetryTip(node: HTMLElement): void {
+  for (const child of Array.from(node.children)) {
+    if (child.hasAttribute('data-fr-language-skip-retry')) {
+      child.remove();
+    } else if (child.classList.contains('fluent-read-manpage-feedback')) {
+      for (const inner of Array.from(child.children)) {
+        if (inner.hasAttribute('data-fr-language-skip-retry')) inner.remove();
+      }
+    }
+  }
+}
+
+function handleLanguageSkipRetryClick(wrapper: HTMLElement, onRetry: () => boolean | void) {
+  return (event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (onRetry() === false) return;
+    wrapper.remove();
+  };
 }
 
 function isExtensionContextInvalidated(message: string): boolean {

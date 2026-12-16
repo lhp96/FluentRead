@@ -35,7 +35,7 @@ describe('sentence entry ownership', () => {
     it('油猴构建不登记材料或校订功能，避免引入空回调和管理面板', async () => {
         vi.stubEnv('BROWSER', 'userscript');
         const features = createLearningContentFeatures({} as ContentScriptContext, new Config(), resolveBrowserCapabilities({browser: 'userscript', manifestVersion: 2}));
-        expect(features.map(feature => feature.id)).toEqual(['vocabulary-reencounter', 'writing-assistant', 'share-card']);
+        expect(features.map(feature => feature.id)).toEqual(['vocabulary-reencounter', 'word-source-highlight', 'writing-assistant', 'share-card']);
         await features[0]!.mount({ctx: {} as ContentScriptContext, signal: new AbortController().signal, isCurrent: () => true});
         features[0]!.unmount!();
         expect(ports.mountReencounter).not.toHaveBeenCalled();
@@ -50,7 +50,7 @@ describe('sentence entry ownership', () => {
                     });
                     const features = createLearningContentFeatures({} as ContentScriptContext, config,
                         resolveBrowserCapabilities({browser, manifestVersion: browser === 'chrome' ? 3 : 2}));
-                    expect(features.map(feature => feature.id)).toEqual(['vocabulary-reencounter', 'material-resume', 'personal-corrections', 'writing-assistant', 'share-card']);
+                    expect(features.map(feature => feature.id)).toEqual(['vocabulary-reencounter', 'word-source-highlight', 'material-resume', 'personal-corrections', 'writing-assistant', 'share-card']);
                     const corrections = features.find(feature => feature.id === 'personal-corrections')!;
                     const writing = features.find(feature => feature.id === 'writing-assistant')!;
                     expect(config.personalCorrectionsEnabled).toBe(false);
@@ -71,7 +71,7 @@ describe('sentence entry ownership', () => {
             const config = Object.assign(new Config(), {personalCorrectionsEnabled: true});
             const features = createLearningContentFeatures({} as ContentScriptContext, config,
                 resolveBrowserCapabilities({browser: 'chrome', manifestVersion: 3}));
-            expect(features.map(feature => feature.id)).toEqual(['vocabulary-reencounter', 'writing-assistant', 'share-card']);
+            expect(features.map(feature => feature.id)).toEqual(['vocabulary-reencounter', 'word-source-highlight', 'writing-assistant', 'share-card']);
         } finally {
             vi.unstubAllEnvs();
         }

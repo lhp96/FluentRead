@@ -9,6 +9,8 @@ import {
     type ConfigCredentialField,
 } from '@/src/core/config/credentials';
 import {Config, normalizeConfig} from '@/src/core/config/model';
+import {normalizeWordSourceApiUrl} from '@/src/core/config/wordSource';
+import {forAll} from './helpers/property';
 
 function configured(
     service: string,
@@ -42,6 +44,34 @@ function rebound(
 }
 
 describe('凭据与真实请求目的地绑定', () => {
+    it('词源地址变更会解绑旧令牌，等效 origin 保留令牌', () => {
+        const current = normalizeConfig({...new Config(), wordSourceApiUrl: 'https://source.example/', token: {wordSource: 'old'}});
+        const same = transition(current, {wordSourceApiUrl: 'https://source.example'});
+        const changed = transition(current, {wordSourceApiUrl: 'https://other.example'});
+        expect(rebound(current, same).token.wordSource).toBe('old');
+        expect(rebound(current, changed).token.wordSource).toBeUndefined();
+        expect(rebound(current, changed, new Set(['wordSource'])).token.wordSource).toBe('old');
+    });
+    it('property: 词源令牌只在规范化 origin 真的变化时解绑，等效写法与显式新令牌永远安全', async () => {
+        const origins = ['https://a.example', 'https://b.example:444', 'https://c.example'];
+        await forAll('词源 origin 变化与令牌解绑', {
+            seed: 0xB1D1A6,
+            runs: 48,
+            make: random => ({
+                currentOrigin: random.pick(origins),
+                next: random.pick([...origins, 'https://a.example/', 'https://A.EXAMPLE', 'not-a-url', 'http://a.example']),
+                explicit: random.bool(0.25),
+            }),
+            format: value => JSON.stringify(value),
+        }, ({currentOrigin, next, explicit}) => {
+            const current = normalizeConfig({...new Config(), wordSourceApiUrl: currentOrigin, token: {wordSource: 'secret'}});
+            const after = normalizeConfig({...current, wordSourceApiUrl: next});
+            const oldOrigin = normalizeWordSourceApiUrl(current.wordSourceApiUrl);
+            const newOrigin = normalizeWordSourceApiUrl(after.wordSourceApiUrl);
+            const token = rebound(current, after, explicit ? new Set(['wordSource']) : new Set()).token.wordSource;
+            expect(token === 'secret').toBe(explicit || oldOrigin === newOrigin);
+        });
+    });
     it('DeepL 套餐切换按真实端点解绑旧凭据，并保留显式重绑与稳定代理', () => {
         const free = configured(services.deepL, {deeplApiPlan: 'free'});
         const pro = transition(free, {deeplApiPlan: 'pro'});

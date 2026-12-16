@@ -5,6 +5,7 @@
  * 模块边界：只验证注入端口的确定性契约；不表示 Safari API 可用性、浏览器真实重启、站点授权或页面实际渲染已通过验收。
  */
 import {describe, expect, it, vi} from 'vitest';
+import {WORD_SOURCE_CACHE_CHANGED_MESSAGE} from '@/src/features/wordSource/protocol';
 import {
     createTabBroadcastRuntime,
     type TabBroadcastDependencies,
@@ -16,12 +17,14 @@ const extensionOrigin = 'safari-web-extension://fixture-fluentread/';
 const configChanged = {type: 'configStorageChanged', key: 'local:config'} as const;
 const cacheCleared = {type: 'translationCacheCleared'} as const;
 const vocabularyChanged = {type: 'fluentReadVocabularyBookChanged', reason: 'upsert', entryId: 'opaque-id'} as const;
+const wordSourceChanged = {type: WORD_SOURCE_CACHE_CHANGED_MESSAGE} as const;
 const invalidations = [
     configChanged,
     {type: 'fluentReadReadingModelInputsChanged'},
     cacheCleared,
     vocabularyChanged,
     {type: 'fluentReadPersonalCorrectionsChanged'},
+    wordSourceChanged,
 ] as const;
 
 function deferred<T>() {
@@ -260,7 +263,7 @@ describe('Safari 登记与移除的异步归属', () => {
 });
 
 describe('Safari 存储失败与无值失效恢复', () => {
-    it('首读失败不覆盖未知旧集合，恢复后合并增删并仅补发五类无值意图', async () => {
+    it('首读失败不覆盖未知旧集合，恢复后合并增删并仅补发六类无值意图', async () => {
         const page = harness([21, 42]);
         let unavailable = true;
         page.readSessionRecipients.mockImplementation(async () => {
@@ -288,7 +291,7 @@ describe('Safari 存储失败与无值失效恢复', () => {
 
         unavailable = false;
         expect(await page.runtime.queryTabs()).toEqual([{id: 42}, {id: 63}]);
-        await vi.waitFor(() => expect(page.sendTabMessage).toHaveBeenCalledTimes(10));
+        await vi.waitFor(() => expect(page.sendTabMessage).toHaveBeenCalledTimes(invalidations.length * 2));
 
         for (const id of [42, 63]) {
             expect(page.sendTabMessage.mock.calls.filter(([tabId]) => tabId === id).map(([, message]) => message))

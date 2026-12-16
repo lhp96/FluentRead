@@ -578,7 +578,8 @@ describe('目标语言排版回显保持网页原文', () => {
         expect(localSkipped).toMatchObject({kind: 'snapshot', translations: runtime.slots.map(slot => slot.source)});
         expect(runtime.translateTextSlots).not.toHaveBeenCalled();
 
-        const {document: enDoc} = parseHTML('<html><body><p>Astronomical instruments capture electromagnetic radiation <img alt="🔭"> alongside computational simulations.</p></body></html>');
+        // 含超过 3 个汉字的 unknown 仍须走补充证据分支；含不超过 3 个汉字的 unknown 会直接静默跳过。
+        const {document: enDoc} = parseHTML('<html><body><p>这个版本支持 Windows 11 <img alt="🔭"> 和 macOS 15。</p></body></html>');
         const enTarget = enDoc.querySelector('p')!;
         runtime.slots = collectRealSlots(enTarget, () => false);
         runtime.shouldSkipTranslationWithEvidence.mockResolvedValueOnce(true);
